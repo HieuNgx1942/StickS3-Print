@@ -176,19 +176,46 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          VER_NAME=$(grep -oP 'android:versionName="\K[^"]+' AndroidApp/AndroidManifest.xml)
+          VER_CODE=$(grep -oP 'android:versionCode="\K[^"]+' AndroidApp/AndroidManifest.xml)
+          HOT_VER=$(python3 -c 'import json; print(json.load(open("AndroidApp/assets/hot/manifest.json", encoding="utf-8")).get("hotVersion", ""))')
+          CHANGELOG=$(python3 -c 'import json; print(json.load(open("AndroidApp/assets/hot/manifest.json", encoding="utf-8")).get("changelog", ""))')
+          BUILD_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
+          VERSIONED_APK="StickS3Companion-v${VER_NAME}.apk"
+          cp out_apk/StickS3Companion.apk "out_apk/${VERSIONED_APK}"
+
           if ! gh release view latest >/dev/null 2>&1; then
             gh release create latest \
-              --title "StickS3 Companion & Firmware (latest)" \
+              --title "StickS3 Companion v${VER_NAME} (code ${VER_CODE})" \
               --notes "Auto-built APK and 4-partition ESP32-S3 firmware from GitHub Actions." \
               --latest
           fi
+
+          # Remove older versioned APKs so only the latest versioned APK + canonical APK remain
+          OLD_APKS=$(gh release view latest --json assets --jq '.assets[].name' | grep -E '^StickS3Companion-v.*\.apk$' || true)
+          for a in $OLD_APKS; do
+            if [ "$a" != "$VERSIONED_APK" ]; then
+              gh release delete-asset latest "$a" -y
+            fi
+          done
+
           gh release upload latest \
             out_apk/StickS3Companion.apk \
+            "out_apk/${VERSIONED_APK}" \
             out_fw/bootloader.bin \
             out_fw/partitions.bin \
             out_fw/boot_app0.bin \
             out_fw/firmware.bin \
             --clobber
+
+          NOTES=$(printf '## StickS3 Companion v%s (code %s)\n- **Hot Script:** v%s\n- **Build time:** %s\n- **OTA URL:** https://hieungx1942.github.io/StickS3-Print\n- **Changelog:** %s\n\n### Assets\n- `%s` & `StickS3Companion.apk` (Android Companion APK)\n- `bootloader.bin`, `partitions.bin`, `boot_app0.bin`, `firmware.bin` (M5Stack StickS3 Firmware)\n' \
+            "$VER_NAME" "$VER_CODE" "$HOT_VER" "$BUILD_UTC" "$CHANGELOG" "$VERSIONED_APK")
+
+          gh release edit latest \
+            --latest \
+            --title "StickS3 Companion v${VER_NAME} (code ${VER_CODE})" \
+            --notes "$NOTES"
 
       - name: Publish OTA files to docs/ (GitHub Pages)
         run: |
