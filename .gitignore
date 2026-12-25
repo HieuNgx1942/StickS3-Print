@@ -1,0 +1,12 @@
+.tools/
+build/
+AndroidApp/build/
+AndroidApp/debug.keystore
+AndroidApp/assets/stt_vi/
+AndroidApp/jniLibs/
+ota/
+StickS3MathReader/build/
+tools/*.class
+*.log
+.DS_Store
+Thumbs.db

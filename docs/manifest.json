@@ -1,0 +1,8 @@
+{
+  "hotVersion": 4,
+  "minNativeVersion": 2,
+  "latestNativeVersion": 8,
+  "changelog": "v2.6: Chuyển OTA & Firmware sang GitHub Pages 24/7 luôn mở (https://hieungx1942.github.io/StickS3-Print), phát APK qua GitHub Releases và hỗ trợ tự tìm mcpBridgeUrl động trong config.json!",
+  "files": ["gemini_bridge.js", "config.json"],
+  "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
+}

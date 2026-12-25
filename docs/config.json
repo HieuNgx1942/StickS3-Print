@@ -1,0 +1,13 @@
+{
+  "geminiUrl": "https://gemini.google.com/app",
+  "chatgptUrl": "https://chatgpt.com",
+  "duckAiUrl": "https://duck.ai",
+  "textPromptPrefix": "Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. Công thức toán viết chuẩn LaTeX ($...$ hoặc $$...$$): ",
+  "audioPrompt": "Nghe file ghi âm tiếng Việt đính kèm và trả lời trực tiếp, súc tích, rõ ràng. Công thức toán viết chuẩn LaTeX ($...$ hoặc $$...$$). Không lặp lại lời thừa.",
+  "filePromptPrefix": "Đọc nội dung tài liệu sau và tóm tắt / giải thích ngắn gọn bằng tiếng Việt (công thức viết chuẩn LaTeX $...$ hoặc $$...$$):",
+  "pollIntervalMs": 450,
+  "maxWaitMs": 90000,
+  "stableTicks": 3,
+  "sttSilenceMs": 2800,
+  "mcpBridgeUrl": ""
+}

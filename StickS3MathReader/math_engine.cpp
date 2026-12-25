@@ -1,0 +1,1297 @@
+#include "math_engine.h"
+#include "font_manager.h"
+#include <algorithm>
+#include <string.h>
+#include <math.h>
+
+namespace MathEngine {
+
+static constexpr int MAX_PARSE_DEPTH = 16;
+
+// Map LaTeX command names to UTF-8 Unicode symbols
+struct SymMap {
+  const char* cmd;
+  const char* utf8;
+  bool isOpGap;
+};
+
+static const SymMap SYM_TABLE[] = {
+  // Greek lowercase
+  { "alpha",   "α", false }, { "beta",    "β", false }, { "gamma",   "γ", false },
+  { "delta",   "δ", false }, { "epsilon", "ε", false }, { "varepsilon", "ϵ", false },
+  { "zeta",    "ζ", false }, { "eta",     "η", false }, { "theta",   "θ", false },
+  { "vartheta","ϑ", false }, { "iota",    "ι", false }, { "kappa",   "κ", false },
+  { "lambda",  "λ", false }, { "mu",      "μ", false }, { "nu",      "ν", false },
+  { "xi",      "ξ", false }, { "omicron", "ο", false }, { "pi",      "π", false },
+  { "rho",     "ρ", false }, { "sigma",   "σ", false }, { "tau",     "τ", false },
+  { "upsilon", "υ", false }, { "phi",     "φ", false }, { "varphi",  "ϕ", false },
+  { "chi",     "χ", false }, { "psi",     "ψ", false }, { "omega",   "ω", false },
+  // Greek uppercase
+  { "Alpha",   "Α", false }, { "Beta",    "Β", false }, { "Gamma",   "Γ", false },
+  { "Delta",   "Δ", false }, { "Epsilon", "Ε", false }, { "Zeta",    "Ζ", false },
+  { "Eta",     "Η", false }, { "Theta",   "Θ", false }, { "Iota",    "Ι", false },
+  { "Kappa",   "Κ", false }, { "Lambda",  "Λ", false }, { "Mu",      "Μ", false },
+  { "Nu",      "Ν", false }, { "Xi",      "Ξ", false }, { "Omicron", "Ο", false },
+  { "Pi",      "Π", false }, { "Rho",     "Ρ", false }, { "Sigma",   "Σ", false },
+  { "Tau",     "Τ", false }, { "Upsilon", "Υ", false }, { "Phi",     "Φ", false },
+  { "Chi",     "Χ", false }, { "Psi",     "Ψ", false }, { "Omega",   "Ω", false },
+  // Operators & relations
+  { "pm",      "±", true  }, { "mp",      "∓", true  }, { "times",   "×", true  },
+  { "cdot",    "⋅", true  }, { "div",     "÷", true  }, { "bullet",  "•", true  },
+  { "leq",     "≤", true  }, { "le",      "≤", true  }, { "geq",     "≥", true  },
+  { "ge",      "≥", true  }, { "neq",     "≠", true  }, { "ne",      "≠", true  },
+  { "approx",  "≈", true  }, { "equiv",   "≡", true  }, { "sim",     "∼", true  },
+  { "simeq",   "≃", true  }, { "cong",    "≅", true  }, { "propto",  "∝", true  },
+  { "ll",      "≪", true  }, { "gg",      "≫", true  },
+  { "oplus",   "⊕", true  }, { "otimes",  "⊗", true  },
+  // Set & logic
+  { "in",      "∈", true  }, { "notin",   "∉", true  },
+  { "subset",  "⊂", true  }, { "supset",  "⊃", true  },
+  { "subseteq","⊆", true  }, { "supseteq","⊇", true  },
+  { "cup",     "∪", true  }, { "cap",     "∩", true  },
+  { "land",    "∧", true  }, { "lor",     "∨", true  },
+  { "emptyset","∅", false }, { "varnothing", "∅", false },
+  { "forall",  "∀", false }, { "exists",  "∃", false },
+  { "therefore","∴", true }, { "because", "∵", true  },
+  // Arrows
+  { "to",             "→", true }, { "rightarrow",     "→", true },
+  { "leftarrow",      "←", true }, { "leftrightarrow", "↔", true },
+  { "uparrow",        "↑", true }, { "downarrow",      "↓", true },
+  { "Rightarrow",     "⇒", true }, { "implies",        "⇒", true },
+  { "Leftrightarrow", "⇔", true }, { "iff",            "⇔", true },
+  // Calculus / geometry / misc
+  { "infty",    "∞", false }, { "partial",  "∂", false }, { "nabla",    "∇", false },
+  { "angle",    "∠", false }, { "perp",     "⊥", true  }, { "parallel", "∥", true  },
+  { "triangle", "△", false }, { "circ",     "°", false }, { "degree",   "°", false },
+  { "prime",    "′", false }, { "dots",     "…", false }, { "ldots",    "…", false },
+  { "cdots",    "…", false }, { "square",   "□", false },
+  { "mid",      "|", true  },
+  // Delimiters when used without \left/\right
+  { "lbrace",   "{", false }, { "rbrace",   "}", false },
+  { "langle",   "(", false }, { "rangle",   ")", false },
+  // Blackboard shorthand
+  { "R", "ℝ", false }, { "N", "ℕ", false }, { "Z", "ℤ", false },
+  { "Q", "ℚ", false }, { "C", "ℂ", false },
+};
+
+static const char* const UPRIGHT_FUNCS[] = {
+  "sin", "cos", "tan", "cot", "sec", "csc",
+  "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+  "log", "ln", "lg", "exp", "max", "min", "sup", "inf",
+  "det", "gcd", "lcm", "mod", "deg", "dim", "ker", "sgn", "arg", "Re", "Im"
+};
+
+static const SymMap* lookupSym(const String& cmd) {
+  for (size_t i = 0; i < sizeof(SYM_TABLE) / sizeof(SYM_TABLE[0]); i++) {
+    if (cmd.equals(SYM_TABLE[i].cmd)) return &SYM_TABLE[i];
+  }
+  return nullptr;
+}
+
+static bool isUprightFunc(const String& cmd) {
+  for (size_t i = 0; i < sizeof(UPRIGHT_FUNCS) / sizeof(UPRIGHT_FUNCS[0]); i++) {
+    if (cmd.equals(UPRIGHT_FUNCS[i])) return true;
+  }
+  return false;
+}
+
+static String mapBlackboard(const String& s) {
+  String out;
+  const char* p = s.c_str();
+  const char* end = p + s.length();
+  while (p < end) {
+    char ch = *p++;
+    switch (ch) {
+      case 'R': out += "ℝ"; break;
+      case 'N': out += "ℕ"; break;
+      case 'Z': out += "ℤ"; break;
+      case 'Q': out += "ℚ"; break;
+      case 'C': out += "ℂ"; break;
+      default:  out += ch;  break;
+    }
+  }
+  return out;
+}
+
+static FontLevel stepDown(FontLevel lvl) {
+  if (lvl == FONT_BODY) return FONT_SCRIPT;
+  return FONT_SCRIPTSCRIPT;
+}
+
+// =========================================================================
+// Recursive-descent LaTeX Parser
+// =========================================================================
+class Parser {
+public:
+  Parser(const char* src, size_t len, MathExpr& expr)
+    : _s(src), _len(len), _pos(0), _expr(expr) {}
+
+  int32_t parseAll() {
+    return parseRow(nullptr, nullptr, 0);
+  }
+
+private:
+  const char* _s;
+  size_t _len;
+  size_t _pos;
+  MathExpr& _expr;
+
+  bool eof() const { return _pos >= _len; }
+  char peek() const { return eof() ? '\0' : _s[_pos]; }
+  char next() { return eof() ? '\0' : _s[_pos++]; }
+
+  void skipSpaces() {
+    while (!eof() && (_s[_pos] == ' ' || _s[_pos] == '\t' || _s[_pos] == '\r' || _s[_pos] == '\n')) {
+      _pos++;
+    }
+  }
+
+  bool startsWith(const char* lit) const {
+    size_t l = strlen(lit);
+    if (_pos + l > _len) return false;
+    return strncmp(_s + _pos, lit, l) == 0;
+  }
+
+  String readCommandName() {
+    // Assumes '\' already consumed
+    if (eof()) return "";
+    if (!isalpha((unsigned char)peek())) {
+      String cmd;
+      cmd += next();
+      return cmd;
+    }
+    size_t start = _pos;
+    while (!eof() && isalpha((unsigned char)peek())) _pos++;
+    return String(_s + start, _pos - start);
+  }
+
+  String readRawGroup() {
+    skipSpaces();
+    if (!eof() && peek() == '{') {
+      _pos++;
+      int depth = 1;
+      size_t start = _pos;
+      while (!eof() && depth > 0) {
+        char ch = next();
+        if (ch == '\\' && !eof()) {
+          // keep escaped braces verbatim
+          char esc = next();
+          (void)esc;
+          continue;
+        }
+        if (ch == '{') depth++;
+        else if (ch == '}') depth--;
+      }
+      size_t endPos = (depth == 0) ? (_pos - 1) : _pos;
+      return String(_s + start, endPos - start);
+    }
+    // Single char fallback
+    if (eof()) return "";
+    size_t start = _pos;
+    const char* p = _s + _pos;
+    const char* end = _s + _len;
+    FontMgr::utf8NextCodepoint(p, end);
+    _pos = (size_t)(p - _s);
+    return String(_s + start, _pos - start);
+  }
+
+  String readOptionalBracketRaw() {
+    skipSpaces();
+    if (eof() || peek() != '[') return "";
+    _pos++;
+    int depth = 1;
+    size_t start = _pos;
+    while (!eof() && depth > 0) {
+      char ch = next();
+      if (ch == '[') depth++;
+      else if (ch == ']') depth--;
+    }
+    size_t endPos = (depth == 0) ? (_pos - 1) : _pos;
+    return String(_s + start, endPos - start);
+  }
+
+  int32_t parseSubOrGroup(int depth) {
+    if (depth >= MAX_PARSE_DEPTH) return makeText("", false, false);
+    skipSpaces();
+    if (eof()) return makeText("", false, false);
+    if (peek() == '{') {
+      _pos++;
+      return parseRow("}", nullptr, depth + 1);
+    }
+    return parseAtom(depth + 1);
+  }
+
+  int32_t makeText(const String& txt, bool upright, bool opGap) {
+    int32_t id = _expr.addNode(MN_TEXT);
+    _expr.nodes[id].text = txt;
+    _expr.nodes[id].upright = upright;
+    _expr.nodes[id].operatorGap = opGap;
+    return id;
+  }
+
+  int32_t makeSpace(int px) {
+    int32_t id = _expr.addNode(MN_SPACE);
+    _expr.nodes[id].width = (int16_t)px;
+    return id;
+  }
+
+  char parseDelimToken() {
+    skipSpaces();
+    if (eof()) return '.';
+    char ch = peek();
+    if (ch == '\\') {
+      _pos++;
+      String cmd = readCommandName();
+      if (cmd == "{" || cmd == "lbrace") return '{';
+      if (cmd == "}" || cmd == "rbrace") return '}';
+      if (cmd == "|" || cmd == "vert" || cmd == "lvert" || cmd == "rvert") return '|';
+      if (cmd == "langle") return '(';
+      if (cmd == "rangle") return ')';
+      return '.';
+    }
+    _pos++;
+    if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == '|' || ch == '.') {
+      return ch;
+    }
+    return '.';
+  }
+
+  int32_t parseMatrixEnv(const String& envName, int depth) {
+    MatrixKind mk = MAT_PLAIN;
+    if (envName == "cases")        mk = MAT_CASES;
+    else if (envName == "pmatrix") mk = MAT_PAREN;
+    else if (envName == "bmatrix") mk = MAT_BRACKET;
+    else if (envName == "vmatrix") mk = MAT_VERT;
+
+    String endTag = "\\end{" + envName + "}";
+    std::vector<std::vector<int32_t>> grid;
+    std::vector<int32_t> curRow;
+
+    while (!eof()) {
+      skipSpaces();
+      if (startsWith(endTag.c_str())) {
+        _pos += endTag.length();
+        break;
+      }
+      int32_t cell = parseRow("&", endTag.c_str(), depth + 1, true);
+      curRow.push_back(cell);
+
+      skipSpaces();
+      if (startsWith(endTag.c_str())) {
+        _pos += endTag.length();
+        break;
+      } else if (peek() == '&') {
+        _pos++;
+      } else if (startsWith("\\\\")) {
+        _pos += 2;
+        grid.push_back(std::move(curRow));
+        curRow.clear();
+      } else {
+        break;
+      }
+    }
+    if (!curRow.empty()) grid.push_back(std::move(curRow));
+
+    uint16_t maxCols = 0;
+    for (auto& r : grid) {
+      if (r.size() > maxCols) maxCols = (uint16_t)r.size();
+    }
+
+    int32_t matId = _expr.addNode(MN_MATRIX);
+    _expr.nodes[matId].subKind = (uint8_t)mk;
+    _expr.nodes[matId].rows = (uint16_t)grid.size();
+    _expr.nodes[matId].cols = maxCols;
+    for (auto& r : grid) {
+      for (uint16_t c = 0; c < maxCols; c++) {
+        if (c < r.size()) {
+          _expr.nodes[matId].children.push_back(r[c]);
+        } else {
+          int32_t emptyId = makeText("", false, false);
+          _expr.nodes[matId].children.push_back(emptyId);
+        }
+      }
+    }
+    return matId;
+  }
+
+  int32_t parseAtom(int depth) {
+    if (depth >= MAX_PARSE_DEPTH) return makeText("", false, false);
+    skipSpaces();
+    if (eof()) return -1;
+
+    char ch = peek();
+    if (ch == '{') {
+      _pos++;
+      return parseRow("}", nullptr, depth + 1);
+    }
+
+    if (ch == '\\') {
+      _pos++;
+      String cmd = readCommandName();
+
+      // Spacing commands
+      if (cmd == "," || cmd == "!") return makeSpace(2);
+      if (cmd == ";" || cmd == ":") return makeSpace(4);
+      if (cmd == " ") return makeSpace(4);
+      if (cmd == "quad") return makeSpace(9);
+      if (cmd == "qquad") return makeSpace(18);
+      if (cmd == "\\") return makeSpace(0); // stray newline outside matrix
+
+      // Escaped literal punctuation
+      if (cmd == "{" || cmd == "}" || cmd == "%" || cmd == "_" || cmd == "&" || cmd == "#" || cmd == "$") {
+        return makeText(cmd, true, false);
+      }
+
+      // Fractions
+      if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac") {
+        int32_t numId = parseSubOrGroup(depth + 1);
+        int32_t denId = parseSubOrGroup(depth + 1);
+        int32_t fId = _expr.addNode(MN_FRAC);
+        _expr.nodes[fId].subKind = (cmd == "dfrac") ? 1 : (cmd == "tfrac" ? 2 : 0);
+        _expr.nodes[fId].children.push_back(numId);
+        _expr.nodes[fId].children.push_back(denId);
+        return fId;
+      }
+
+      // Binomial
+      if (cmd == "binom" || cmd == "dbinom") {
+        int32_t nId = parseSubOrGroup(depth + 1);
+        int32_t kId = parseSubOrGroup(depth + 1);
+        int32_t bId = _expr.addNode(MN_BINOM);
+        _expr.nodes[bId].children.push_back(nId);
+        _expr.nodes[bId].children.push_back(kId);
+        return bId;
+      }
+
+      // Square & n-th root
+      if (cmd == "sqrt") {
+        String idxRaw = readOptionalBracketRaw();
+        int32_t idxId = -1;
+        if (idxRaw.length() > 0) {
+          Parser subParser(idxRaw.c_str(), idxRaw.length(), _expr);
+          idxId = subParser.parseRow(nullptr, nullptr, depth + 1);
+        }
+        int32_t radId = parseSubOrGroup(depth + 1);
+        int32_t sId = _expr.addNode(MN_SQRT);
+        _expr.nodes[sId].children.push_back(radId);
+        if (idxId >= 0) _expr.nodes[sId].children.push_back(idxId);
+        return sId;
+      }
+
+      // Auto-scaling \left ... \right
+      if (cmd == "left") {
+        char ld = parseDelimToken();
+        int32_t innerId = parseRow("\\right", nullptr, depth + 1);
+        char rd = '.';
+        if (startsWith("\\right")) {
+          _pos += 6;
+          rd = parseDelimToken();
+        }
+        int32_t dId = _expr.addNode(MN_DELIM);
+        _expr.nodes[dId].leftDelim = ld;
+        _expr.nodes[dId].rightDelim = rd;
+        _expr.nodes[dId].children.push_back(innerId);
+        return dId;
+      }
+
+      // Big operators
+      if (cmd == "sum" || cmd == "prod" || cmd == "int" || cmd == "lim") {
+        int32_t opId = _expr.addNode(MN_BIGOP);
+        if (cmd == "sum") _expr.nodes[opId].subKind = BO_SUM;
+        else if (cmd == "prod") _expr.nodes[opId].subKind = BO_PROD;
+        else if (cmd == "int") _expr.nodes[opId].subKind = BO_INT;
+        else _expr.nodes[opId].subKind = BO_LIM;
+        return opId;
+      }
+
+      // Accents & bars
+      if (cmd == "overline" || cmd == "underline" || cmd == "vec" ||
+          cmd == "hat" || cmd == "bar" || cmd == "dot") {
+        int32_t innerId = parseSubOrGroup(depth + 1);
+        int32_t aId = _expr.addNode(MN_ACCENT);
+        if (cmd == "overline")       _expr.nodes[aId].subKind = ACC_OVERLINE;
+        else if (cmd == "underline") _expr.nodes[aId].subKind = ACC_UNDERLINE;
+        else if (cmd == "vec")       _expr.nodes[aId].subKind = ACC_VEC;
+        else if (cmd == "hat")       _expr.nodes[aId].subKind = ACC_HAT;
+        else if (cmd == "bar")       _expr.nodes[aId].subKind = ACC_BAR;
+        else                         _expr.nodes[aId].subKind = ACC_DOT;
+        _expr.nodes[aId].children.push_back(innerId);
+        return aId;
+      }
+
+      // Text / font wrappers
+      if (cmd == "text" || cmd == "textrm" || cmd == "mathrm" || cmd == "mathbf" || cmd == "textbf" || cmd == "operatorname") {
+        String raw = readRawGroup();
+        return makeText(raw, true, false);
+      }
+      if (cmd == "mathbb") {
+        String raw = readRawGroup();
+        return makeText(mapBlackboard(raw), true, false);
+      }
+      if (cmd == "mathit") {
+        String raw = readRawGroup();
+        return makeText(raw, false, false);
+      }
+
+      // Environments: cases, pmatrix, bmatrix, vmatrix
+      if (cmd == "begin") {
+        String env = readRawGroup();
+        return parseMatrixEnv(env, depth + 1);
+      }
+
+      // Standard upright math functions
+      if (isUprightFunc(cmd)) {
+        return makeText(cmd, true, false);
+      }
+
+      // Known Greek & math symbols
+      const SymMap* sym = lookupSym(cmd);
+      if (sym) {
+        return makeText(sym->utf8, false, sym->isOpGap);
+      }
+
+      // Ignore formatting-only commands gracefully
+      if (cmd == "displaystyle" || cmd == "textstyle" || cmd == "limits" || cmd == "nolimits" ||
+          cmd == "big" || cmd == "Big" || cmd == "bigg" || cmd == "Bigg" || cmd == "right") {
+        return makeSpace(0);
+      }
+
+      // Graceful fallback for unknown command
+      return makeText(cmd, true, false);
+    }
+
+    // Consume UTF-8 character or clean operator token
+    const char* p = _s + _pos;
+    const char* end = _s + _len;
+    uint32_t cp = FontMgr::utf8NextCodepoint(p, end);
+    _pos = (size_t)(p - _s);
+
+    if (cp == '-') return makeText("−", false, true); // real typographic minus!
+    if (cp == '+' || cp == '=' || cp == '<' || cp == '>') {
+      String s;
+      FontMgr::appendUtf8(s, cp);
+      return makeText(s, false, true);
+    }
+    if (cp == '*') return makeText("⋅", false, true);
+    if (cp == ',' || cp == ';') {
+      String s;
+      FontMgr::appendUtf8(s, cp);
+      return makeText(s, true, false);
+    }
+
+    // Coalesce consecutive digits into a single text node for clean kerning
+    if (cp >= '0' && cp <= '9') {
+      String num;
+      FontMgr::appendUtf8(num, cp);
+      while (!eof() && _s[_pos] >= '0' && _s[_pos] <= '9') {
+        num += _s[_pos++];
+      }
+      // Handle decimal dot followed by digit
+      if (_pos + 1 < _len && _s[_pos] == '.' && _s[_pos + 1] >= '0' && _s[_pos + 1] <= '9') {
+        num += _s[_pos++];
+        while (!eof() && _s[_pos] >= '0' && _s[_pos] <= '9') {
+          num += _s[_pos++];
+        }
+      }
+      return makeText(num, true, false);
+    }
+
+    String chStr;
+    FontMgr::appendUtf8(chStr, cp);
+    return makeText(chStr, false, false);
+  }
+
+  int32_t parseAtomWithScripts(int depth) {
+    int32_t base = parseAtom(depth);
+    if (base < 0) return -1;
+
+    int32_t sub = -1;
+    int32_t sup = -1;
+    while (!eof()) {
+      size_t save = _pos;
+      skipSpaces();
+      if (eof()) { _pos = save; break; }
+      char ch = peek();
+      if (ch == '_' && sub < 0) {
+        _pos++;
+        sub = parseSubOrGroup(depth + 1);
+      } else if (ch == '^' && sup < 0) {
+        _pos++;
+        sup = parseSubOrGroup(depth + 1);
+      } else {
+        _pos = save;
+        break;
+      }
+    }
+
+    if (sub < 0 && sup < 0) return base;
+
+    // Attach limits directly onto MN_BIGOP!
+    if (_expr.nodes[base].kind == MN_BIGOP) {
+      _expr.nodes[base].b = sub;
+      _expr.nodes[base].c = sup;
+      return base;
+    }
+
+    int32_t ssId = _expr.addNode(MN_SUPSUB);
+    _expr.nodes[ssId].a = base;
+    _expr.nodes[ssId].b = sub;
+    _expr.nodes[ssId].c = sup;
+    return ssId;
+  }
+
+  int32_t parseRow(const char* stop1, const char* stop2, int depth, bool stopMatrixSep = false) {
+    int32_t rowId = _expr.addNode(MN_ROW);
+    if (depth >= MAX_PARSE_DEPTH) return rowId;
+
+    while (!eof()) {
+      skipSpaces();
+      if (eof()) break;
+
+      if (stop1 && startsWith(stop1)) {
+        if (strcmp(stop1, "}") == 0) {
+          _pos++; // consume closing brace
+        }
+        break;
+      }
+      if (stop2 && startsWith(stop2)) {
+        break;
+      }
+      if (stopMatrixSep && (peek() == '&' || startsWith("\\\\"))) {
+        break;
+      }
+      if (peek() == '}') {
+        // Unmatched closing brace stops row gracefully
+        break;
+      }
+
+      int32_t atom = parseAtomWithScripts(depth);
+      if (atom < 0) break;
+      _expr.nodes[rowId].children.push_back(atom);
+    }
+
+    return rowId;
+  }
+};
+
+// =========================================================================
+// Box-Model Layout Engine (bottom-up exact pixel metrics)
+// =========================================================================
+static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) {
+  if (id < 0 || id >= (int32_t)expr.nodes.size()) return;
+  MathNode& n = expr.nodes[id];
+  n.level = lvl;
+  n.display = display;
+
+  const int asc = FontMgr::getAscent(lvl);
+  const int desc = FontMgr::getDescent(lvl);
+  const int axis = FontMgr::getMathAxis(lvl);
+
+  switch (n.kind) {
+    case MN_SPACE:
+      n.ascent = (int16_t)axis;
+      n.descent = 0;
+      break;
+
+    case MN_TEXT: {
+      if (n.text.length() == 0) {
+        n.width = 0;
+        n.ascent = (int16_t)(asc / 2);
+        n.descent = 0;
+      } else {
+        int tw = FontMgr::measureUtf8(n.text.c_str(), n.text.length(), lvl);
+        int gap = n.operatorGap ? (display ? 3 : 2) : 0;
+        n.width = (int16_t)(tw + gap * 2);
+        // Slightly tighter vertical box for simple numbers/lowercase? Keep full font asc/desc
+        // for crisp alignment and zero diacritic clipping!
+        n.ascent = (int16_t)asc;
+        n.descent = (int16_t)desc;
+      }
+      break;
+    }
+
+    case MN_ROW: {
+      int w = 0;
+      int maxAsc = 0;
+      int maxDesc = 0;
+      // Copy size because children don't reallocate nodes during layout
+      for (size_t i = 0; i < n.children.size(); i++) {
+        int32_t cid = n.children[i];
+        layoutNode(expr, cid, lvl, display);
+        const MathNode& c = expr.nodes[cid];
+        w += c.width;
+        if (c.ascent > maxAsc) maxAsc = c.ascent;
+        if (c.descent > maxDesc) maxDesc = c.descent;
+      }
+      if (n.children.empty()) {
+        maxAsc = asc / 2;
+      }
+      n.width = (int16_t)w;
+      n.ascent = (int16_t)maxAsc;
+      n.descent = (int16_t)maxDesc;
+      break;
+    }
+
+    case MN_FRAC: {
+      int32_t numId = n.children.size() > 0 ? n.children[0] : -1;
+      int32_t denId = n.children.size() > 1 ? n.children[1] : -1;
+      bool useDisplayChild = (display && lvl == FONT_BODY && n.subKind != 2) || (n.subKind == 1);
+      FontLevel childLvl = useDisplayChild ? FONT_BODY : stepDown(lvl);
+      // Wait: if display at 15px, numerator/denominator in 11px looks super clean and fits StickS3!
+      // Keep 15px only for explicit \dfrac; otherwise step down when body is large (18px) or inline.
+      if (n.subKind == 0 && lvl == FONT_BODY && FontMgr::getOpticalPx(FONT_BODY) <= 15) {
+        childLvl = display ? FONT_SCRIPT : stepDown(lvl);
+      }
+      layoutNode(expr, numId, childLvl, false);
+      layoutNode(expr, denId, childLvl, false);
+      const MathNode& num = expr.nodes[numId];
+      const MathNode& den = expr.nodes[denId];
+      int barW = std::max(num.width, den.width) + 4;
+      int gap = display ? 3 : 2;
+      // Fraction bar sits at `axis` above baseline
+      n.width = (int16_t)(barW + 2); // 1px side padding outside bar
+      n.ascent = (int16_t)(axis + gap + num.ascent + num.descent);
+      n.descent = (int16_t)std::max(0, gap + den.ascent + den.descent - axis);
+      break;
+    }
+
+    case MN_BINOM: {
+      int32_t topId = n.children.size() > 0 ? n.children[0] : -1;
+      int32_t botId = n.children.size() > 1 ? n.children[1] : -1;
+      FontLevel childLvl = display ? FONT_SCRIPT : stepDown(lvl);
+      layoutNode(expr, topId, childLvl, false);
+      layoutNode(expr, botId, childLvl, false);
+      const MathNode& top = expr.nodes[topId];
+      const MathNode& bot = expr.nodes[botId];
+      int innerW = std::max(top.width, bot.width) + 2;
+      int h = top.ascent + top.descent + bot.ascent + bot.descent + 3;
+      int delW = std::max(4, std::min(7, 3 + h / 10));
+      n.width = (int16_t)(innerW + delW * 2 + 2);
+      n.ascent = (int16_t)(axis + h / 2 + 1);
+      n.descent = (int16_t)std::max(0, h / 2 + 1 - axis);
+      break;
+    }
+
+    case MN_SQRT: {
+      int32_t radId = n.children.size() > 0 ? n.children[0] : -1;
+      int32_t idxId = n.children.size() > 1 ? n.children[1] : -1;
+      layoutNode(expr, radId, lvl, display);
+      const MathNode& rad = expr.nodes[radId];
+      int topPad = 3; // space between radicand top and vinculum bar
+      int radAsc = rad.ascent + topPad;
+      int radDesc = rad.descent + 1;
+      int totalH = radAsc + radDesc;
+      int hookW = 4;
+      int stemW = std::max(4, std::min(8, 3 + totalH / 9));
+      int leadX = 0;
+      if (idxId >= 0) {
+        layoutNode(expr, idxId, stepDown(lvl), false);
+        const MathNode& idx = expr.nodes[idxId];
+        int needed = idx.width - hookW + 1;
+        if (needed > 0) leadX = needed;
+        int idxTop = std::max(totalH / 2 + 2, 0) + idx.ascent + idx.descent;
+        if (idxTop - radDesc > radAsc) {
+          radAsc = idxTop - radDesc;
+        }
+      }
+      n.width = (int16_t)(leadX + hookW + stemW + rad.width + 4);
+      n.ascent = (int16_t)radAsc;
+      n.descent = (int16_t)radDesc;
+      break;
+    }
+
+    case MN_SUPSUB: {
+      layoutNode(expr, n.a, lvl, display);
+      const MathNode& base = expr.nodes[n.a];
+      FontLevel scLvl = stepDown(lvl);
+      int subW = 0, supW = 0;
+      int maxAsc = base.ascent;
+      int maxDesc = base.descent;
+      if (n.b >= 0) {
+        layoutNode(expr, n.b, scLvl, false);
+        const MathNode& sub = expr.nodes[n.b];
+        subW = sub.width;
+        // Shift subscript baseline down relative to base baseline
+        int shift = std::max(2, base.descent + FontMgr::getAscent(scLvl) / 3);
+        int sDesc = shift + sub.descent;
+        if (sDesc > maxDesc) maxDesc = sDesc;
+      }
+      if (n.c >= 0) {
+        layoutNode(expr, n.c, scLvl, false);
+        const MathNode& sup = expr.nodes[n.c];
+        supW = sup.width;
+        // Shift superscript baseline up cleanly
+        int shift = std::max(4, base.ascent - FontMgr::getAscent(scLvl) * 2 / 3);
+        int sAsc = shift + sup.ascent;
+        if (sAsc > maxAsc) maxAsc = sAsc;
+      }
+      n.width = (int16_t)(base.width + std::max(subW, supW) + 1);
+      n.ascent = (int16_t)maxAsc;
+      n.descent = (int16_t)maxDesc;
+      break;
+    }
+
+    case MN_BIGOP: {
+      BigOpKind kind = (BigOpKind)n.subKind;
+      FontLevel limLvl = stepDown(lvl);
+      if (n.b >= 0) layoutNode(expr, n.b, limLvl, false);
+      if (n.c >= 0) layoutNode(expr, n.c, limLvl, false);
+
+      int symW = 0, symAsc = 0, symDesc = 0;
+      if (kind == BO_LIM) {
+        symW = FontMgr::measureUtf8("lim", 3, lvl);
+        symAsc = asc;
+        symDesc = desc;
+      } else if (kind == BO_INT) {
+        symW = display ? 10 : 7;
+        symAsc = display ? (asc + 6) : (asc + 2);
+        symDesc = display ? (desc + 6) : (desc + 2);
+      } else { // BO_SUM / BO_PROD
+        symW = display ? 16 : 11;
+        symAsc = display ? (asc + 4) : (asc + 1);
+        symDesc = display ? (desc + 4) : (desc + 1);
+      }
+
+      bool stacked = display && (kind != BO_INT);
+      if (stacked) {
+        int w = symW;
+        int a = symAsc;
+        int d = symDesc;
+        if (n.c >= 0) {
+          w = std::max(w, (int)expr.nodes[n.c].width);
+          a = symAsc + 2 + expr.nodes[n.c].ascent + expr.nodes[n.c].descent;
+        }
+        if (n.b >= 0) {
+          w = std::max(w, (int)expr.nodes[n.b].width);
+          d = symDesc + 2 + expr.nodes[n.b].ascent + expr.nodes[n.b].descent;
+        }
+        n.width = (int16_t)(w + 4);
+        n.ascent = (int16_t)a;
+        n.descent = (int16_t)d;
+      } else {
+        int subW = (n.b >= 0) ? expr.nodes[n.b].width : 0;
+        int supW = (n.c >= 0) ? expr.nodes[n.c].width : 0;
+        int a = symAsc;
+        int d = symDesc;
+        if (n.c >= 0) a = std::max(a, symAsc - 2 + expr.nodes[n.c].ascent);
+        if (n.b >= 0) d = std::max(d, symDesc - 2 + expr.nodes[n.b].descent);
+        n.width = (int16_t)(symW + std::max(subW, supW) + 3);
+        n.ascent = (int16_t)a;
+        n.descent = (int16_t)d;
+      }
+      break;
+    }
+
+    case MN_DELIM: {
+      int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
+      layoutNode(expr, innerId, lvl, display);
+      const MathNode& inner = expr.nodes[innerId];
+      int totalH = inner.ascent + inner.descent;
+      int dw = std::max(4, std::min(7, 3 + totalH / 12));
+      int lw = (n.leftDelim == '.') ? 0 : dw;
+      int rw = (n.rightDelim == '.') ? 0 : dw;
+      n.width = (int16_t)(lw + inner.width + rw + 2);
+      n.ascent = (int16_t)(inner.ascent + 1);
+      n.descent = (int16_t)(inner.descent + 1);
+      break;
+    }
+
+    case MN_ACCENT: {
+      int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
+      layoutNode(expr, innerId, lvl, display);
+      const MathNode& inner = expr.nodes[innerId];
+      AccentKind ak = (AccentKind)n.subKind;
+      n.width = (int16_t)(inner.width + (ak == ACC_OVERLINE || ak == ACC_UNDERLINE ? 2 : 0));
+      n.ascent = (int16_t)(inner.ascent + (ak == ACC_UNDERLINE ? 0 : 4));
+      n.descent = (int16_t)(inner.descent + (ak == ACC_UNDERLINE ? 3 : 0));
+      break;
+    }
+
+    case MN_MATRIX: {
+      MatrixKind mk = (MatrixKind)n.subKind;
+      FontLevel cellLvl = (n.rows >= 2 && lvl == FONT_BODY) ? FONT_SCRIPT : lvl;
+      n.colWidths.assign(n.cols, 0);
+      n.rowAscents.assign(n.rows, 0);
+      n.rowDescents.assign(n.rows, 0);
+
+      for (uint16_t r = 0; r < n.rows; r++) {
+        for (uint16_t c = 0; c < n.cols; c++) {
+          int32_t cid = n.children[r * n.cols + c];
+          layoutNode(expr, cid, cellLvl, false);
+          const MathNode& cell = expr.nodes[cid];
+          if (cell.width > n.colWidths[c]) n.colWidths[c] = cell.width;
+          if (cell.ascent > n.rowAscents[r]) n.rowAscents[r] = cell.ascent;
+          if (cell.descent > n.rowDescents[r]) n.rowDescents[r] = cell.descent;
+        }
+      }
+
+      int colGap = 8;
+      int rowGap = 3;
+      int innerW = 0;
+      for (uint16_t c = 0; c < n.cols; c++) {
+        innerW += n.colWidths[c];
+        if (c + 1 < n.cols) innerW += colGap;
+      }
+      int totalH = 0;
+      for (uint16_t r = 0; r < n.rows; r++) {
+        totalH += n.rowAscents[r] + n.rowDescents[r];
+        if (r + 1 < n.rows) totalH += rowGap;
+      }
+
+      int lw = 0, rw = 0;
+      if (mk == MAT_CASES) { lw = 7; rw = 1; }
+      else if (mk == MAT_PAREN || mk == MAT_BRACKET || mk == MAT_VERT) { lw = 6; rw = 6; }
+
+      n.width = (int16_t)(lw + innerW + rw + 2);
+      n.ascent = (int16_t)(axis + (totalH + 1) / 2);
+      n.descent = (int16_t)std::max(0, (totalH + 1) / 2 - axis);
+      break;
+    }
+  }
+}
+
+// =========================================================================
+// Crisp Vector Primitives (brackets, braces, sum, prod, int, radicals)
+// =========================================================================
+static void drawScaledDelim(M5Canvas& cv, char delim, int32_t x, int32_t topY, int32_t botY,
+                            int32_t w, uint32_t color) {
+  if (delim == '.' || botY <= topY) return;
+  int32_t h = botY - topY;
+  int32_t midY = (topY + botY) / 2;
+
+  switch (delim) {
+    case '|':
+      cv.drawFastVLine(x + w / 2, topY, h + 1, color);
+      break;
+
+    case '[':
+      cv.drawFastVLine(x + 1, topY, h + 1, color);
+      cv.drawFastHLine(x + 1, topY, std::max<int32_t>(2, w - 1), color);
+      cv.drawFastHLine(x + 1, botY, std::max<int32_t>(2, w - 1), color);
+      break;
+
+    case ']':
+      cv.drawFastVLine(x + w - 2, topY, h + 1, color);
+      cv.drawFastHLine(x, topY, std::max<int32_t>(2, w - 1), color);
+      cv.drawFastHLine(x, botY, std::max<int32_t>(2, w - 1), color);
+      break;
+
+    case '(': {
+      int32_t rx = x + w - 1;
+      int32_t lx = x + 1;
+      int32_t curve = std::min<int32_t>(h / 3, 6);
+      if (curve < 2) curve = 2;
+      cv.drawLine(rx, topY, lx + 1, topY + curve / 2, color);
+      cv.drawLine(lx + 1, topY + curve / 2, lx, topY + curve, color);
+      if (botY - curve > topY + curve) {
+        cv.drawFastVLine(lx, topY + curve, (botY - curve) - (topY + curve) + 1, color);
+      }
+      cv.drawLine(lx, botY - curve, lx + 1, botY - curve / 2, color);
+      cv.drawLine(lx + 1, botY - curve / 2, rx, botY, color);
+      break;
+    }
+
+    case ')': {
+      int32_t lx = x;
+      int32_t rx = x + w - 2;
+      int32_t curve = std::min<int32_t>(h / 3, 6);
+      if (curve < 2) curve = 2;
+      cv.drawLine(lx, topY, rx - 1, topY + curve / 2, color);
+      cv.drawLine(rx - 1, topY + curve / 2, rx, topY + curve, color);
+      if (botY - curve > topY + curve) {
+        cv.drawFastVLine(rx, topY + curve, (botY - curve) - (topY + curve) + 1, color);
+      }
+      cv.drawLine(rx, botY - curve, rx - 1, botY - curve / 2, color);
+      cv.drawLine(rx - 1, botY - curve / 2, lx, botY, color);
+      break;
+    }
+
+    case '{': {
+      int32_t cx = x + w / 2;
+      int32_t rx = x + w - 1;
+      int32_t lx = x;
+      // Top hook
+      cv.drawLine(rx, topY, cx, topY + 2, color);
+      if (midY - 2 > topY + 2) cv.drawFastVLine(cx, topY + 2, (midY - 2) - (topY + 2) + 1, color);
+      // Middle cusp pointing left
+      cv.drawLine(cx, midY - 2, lx, midY, color);
+      cv.drawLine(lx, midY, cx, midY + 2, color);
+      // Bottom hook
+      if (botY - 2 > midY + 2) cv.drawFastVLine(cx, midY + 2, (botY - 2) - (midY + 2) + 1, color);
+      cv.drawLine(cx, botY - 2, rx, botY, color);
+      break;
+    }
+
+    case '}': {
+      int32_t cx = x + w / 2;
+      int32_t rx = x + w - 1;
+      int32_t lx = x;
+      cv.drawLine(lx, topY, cx, topY + 2, color);
+      if (midY - 2 > topY + 2) cv.drawFastVLine(cx, topY + 2, (midY - 2) - (topY + 2) + 1, color);
+      cv.drawLine(cx, midY - 2, rx, midY, color);
+      cv.drawLine(rx, midY, cx, midY + 2, color);
+      if (botY - 2 > midY + 2) cv.drawFastVLine(cx, midY + 2, (botY - 2) - (midY + 2) + 1, color);
+      cv.drawLine(cx, botY - 2, lx, botY, color);
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+static void drawVectorBigOp(M5Canvas& cv, BigOpKind kind, int32_t x, int32_t topY, int32_t botY,
+                            int32_t w, uint32_t color) {
+  int32_t midY = (topY + botY) / 2;
+  if (kind == BO_SUM) {
+    // Crisp Σ polygon
+    cv.drawFastHLine(x, topY, w, color);
+    cv.drawFastHLine(x, botY, w, color);
+    // Serifs
+    cv.drawFastVLine(x + w - 1, topY, 3, color);
+    cv.drawFastVLine(x + w - 1, botY - 2, 3, color);
+    // Diagonal chevron
+    int32_t apexX = x + w / 2 + 1;
+    cv.drawLine(x, topY, apexX, midY, color);
+    cv.drawLine(x + 1, topY, apexX + 1, midY, color);
+    cv.drawLine(apexX, midY, x, botY, color);
+  } else if (kind == BO_PROD) {
+    // Crisp Π shape
+    cv.drawFastHLine(x, topY, w, color);
+    int32_t legL = x + 2;
+    int32_t legR = x + w - 3;
+    cv.drawFastVLine(legL, topY, botY - topY + 1, color);
+    cv.drawFastVLine(legL + 1, topY, botY - topY + 1, color);
+    cv.drawFastVLine(legR, topY, botY - topY + 1, color);
+    cv.drawFastVLine(legR - 1, topY, botY - topY + 1, color);
+    // Feet serifs
+    cv.drawFastHLine(x + 1, botY, 4, color);
+    cv.drawFastHLine(x + w - 5, botY, 4, color);
+  } else if (kind == BO_INT) {
+    // Crisp tall integral ∫
+    int32_t cx = x + w / 2;
+    int32_t h = botY - topY;
+    int32_t hook = std::max<int32_t>(2, w / 3);
+    int32_t topStem = topY + std::min<int32_t>(4, h / 4);
+    int32_t botStem = botY - std::min<int32_t>(4, h / 4);
+    // Top hook curving right
+    cv.drawLine(cx + hook, topY, cx + 1, topY + 1, color);
+    cv.drawLine(cx + 1, topY + 1, cx, topStem, color);
+    // Main stem
+    cv.drawFastVLine(cx, topStem, std::max<int32_t>(1, botStem - topStem + 1), color);
+    // Bottom hook curving left
+    cv.drawLine(cx, botStem, cx - 1, botY - 1, color);
+    cv.drawLine(cx - 1, botY - 1, cx - hook, botY, color);
+    // Terminal dots for elegance
+    cv.drawPixel(cx + hook, topY + 1, color);
+    cv.drawPixel(cx - hook, botY - 1, color);
+  }
+}
+
+// =========================================================================
+// Recursive Node Renderer
+// =========================================================================
+static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
+                     int32_t x, int32_t baselineY, uint32_t fg, uint32_t dim) {
+  if (id < 0 || id >= (int32_t)expr.nodes.size()) return;
+  const MathNode& n = expr.nodes[id];
+  const FontLevel lvl = n.level;
+  const int axis = FontMgr::getMathAxis(lvl);
+
+  switch (n.kind) {
+    case MN_SPACE:
+      break;
+
+    case MN_TEXT: {
+      if (n.text.length() == 0) break;
+      int gap = n.operatorGap ? (n.display ? 3 : 2) : 0;
+      FontMgr::drawUtf8AtBaseline(cv, n.text.c_str(), n.text.length(), x + gap, baselineY, fg, lvl);
+      break;
+    }
+
+    case MN_ROW: {
+      int32_t cx = x;
+      for (int32_t cid : n.children) {
+        drawNode(cv, expr, cid, cx, baselineY, fg, dim);
+        cx += expr.nodes[cid].width;
+      }
+      break;
+    }
+
+    case MN_FRAC: {
+      int32_t numId = n.children.size() > 0 ? n.children[0] : -1;
+      int32_t denId = n.children.size() > 1 ? n.children[1] : -1;
+      const MathNode& num = expr.nodes[numId];
+      const MathNode& den = expr.nodes[denId];
+      int barW = std::max(num.width, den.width) + 4;
+      int gap = n.display ? 3 : 2;
+      int32_t barY = baselineY - axis;
+      int32_t barX = x + 1;
+      // Crisp 1px fraction bar
+      cv.drawFastHLine(barX, barY, barW, fg);
+      // Numerator centered above bar
+      int32_t nx = barX + (barW - num.width) / 2;
+      int32_t nBase = barY - gap - num.descent;
+      drawNode(cv, expr, numId, nx, nBase, fg, dim);
+      // Denominator centered below bar
+      int32_t dx = barX + (barW - den.width) / 2;
+      int32_t dBase = barY + gap + den.ascent;
+      drawNode(cv, expr, denId, dx, dBase, fg, dim);
+      break;
+    }
+
+    case MN_BINOM: {
+      int32_t topId = n.children.size() > 0 ? n.children[0] : -1;
+      int32_t botId = n.children.size() > 1 ? n.children[1] : -1;
+      const MathNode& top = expr.nodes[topId];
+      const MathNode& bot = expr.nodes[botId];
+      int innerW = std::max(top.width, bot.width) + 2;
+      int h = top.ascent + top.descent + bot.ascent + bot.descent + 3;
+      int delW = std::max(4, std::min(7, 3 + h / 10));
+      int32_t topY = baselineY - n.ascent;
+      int32_t botY = baselineY + n.descent;
+      drawScaledDelim(cv, '(', x, topY, botY, delW, fg);
+      int32_t innerX = x + delW + 1;
+      drawNode(cv, expr, topId, innerX + (innerW - top.width) / 2,
+               topY + top.ascent + 1, fg, dim);
+      drawNode(cv, expr, botId, innerX + (innerW - bot.width) / 2,
+               botY - bot.descent - 1, fg, dim);
+      drawScaledDelim(cv, ')', innerX + innerW + 1, topY, botY, delW, fg);
+      break;
+    }
+
+    case MN_SQRT: {
+      int32_t radId = n.children.size() > 0 ? n.children[0] : -1;
+      int32_t idxId = n.children.size() > 1 ? n.children[1] : -1;
+      const MathNode& rad = expr.nodes[radId];
+      int topPad = 3;
+      int32_t radTopY = baselineY - rad.ascent - topPad;
+      int32_t radBotY = baselineY + rad.descent + 1;
+      int totalH = radBotY - radTopY;
+      int hookW = 4;
+      int stemW = std::max(4, std::min(8, 3 + totalH / 9));
+      int leadX = 0;
+      if (idxId >= 0) {
+        const MathNode& idx = expr.nodes[idxId];
+        int needed = idx.width - hookW + 1;
+        if (needed > 0) leadX = needed;
+      }
+
+      int32_t rx = x + leadX;
+      int32_t hookY = radTopY + (totalH * 5) / 8;
+      // Radical hook -> bottom vertex -> diagonal stem -> horizontal vinculum -> end tick
+      cv.drawLine(rx, hookY, rx + 2, hookY - 1, fg);
+      cv.drawLine(rx + 2, hookY - 1, rx + hookW, radBotY, fg);
+      cv.drawLine(rx + hookW, radBotY, rx + hookW + stemW, radTopY, fg);
+      int32_t barLen = rad.width + 3;
+      cv.drawFastHLine(rx + hookW + stemW, radTopY, barLen, fg);
+      cv.drawFastVLine(rx + hookW + stemW + barLen - 1, radTopY, 3, fg);
+
+      // Optional n-th root index
+      if (idxId >= 0) {
+        const MathNode& idx = expr.nodes[idxId];
+        int32_t idxX = rx + hookW - idx.width;
+        if (idxX < x) idxX = x;
+        int32_t idxBase = hookY - 3 - idx.descent;
+        drawNode(cv, expr, idxId, idxX, idxBase, fg, dim);
+      }
+
+      // Radicand content
+      drawNode(cv, expr, radId, rx + hookW + stemW + 1, baselineY, fg, dim);
+      break;
+    }
+
+    case MN_SUPSUB: {
+      const MathNode& base = expr.nodes[n.a];
+      drawNode(cv, expr, n.a, x, baselineY, fg, dim);
+      int32_t sx = x + base.width + 1;
+      FontLevel scLvl = stepDown(lvl);
+      if (n.b >= 0) {
+        int shift = std::max(2, base.descent + FontMgr::getAscent(scLvl) / 3);
+        drawNode(cv, expr, n.b, sx, baselineY + shift, fg, dim);
+      }
+      if (n.c >= 0) {
+        int shift = std::max(4, base.ascent - FontMgr::getAscent(scLvl) * 2 / 3);
+        drawNode(cv, expr, n.c, sx, baselineY - shift, fg, dim);
+      }
+      break;
+    }
+
+    case MN_BIGOP: {
+      BigOpKind kind = (BigOpKind)n.subKind;
+      int symW = 0, symAsc = 0, symDesc = 0;
+      int asc = FontMgr::getAscent(lvl);
+      int desc = FontMgr::getDescent(lvl);
+      if (kind == BO_LIM) {
+        symW = FontMgr::measureUtf8("lim", 3, lvl);
+        symAsc = asc;
+        symDesc = desc;
+      } else if (kind == BO_INT) {
+        symW = n.display ? 10 : 7;
+        symAsc = n.display ? (asc + 6) : (asc + 2);
+        symDesc = n.display ? (desc + 6) : (desc + 2);
+      } else {
+        symW = n.display ? 16 : 11;
+        symAsc = n.display ? (asc + 4) : (asc + 1);
+        symDesc = n.display ? (desc + 4) : (desc + 1);
+      }
+
+      bool stacked = n.display && (kind != BO_INT);
+      if (stacked) {
+        int32_t symX = x + (n.width - symW) / 2;
+        if (kind == BO_LIM) {
+          FontMgr::drawUtf8AtBaseline(cv, "lim", 3, symX, baselineY, fg, lvl);
+        } else {
+          drawVectorBigOp(cv, kind, symX, baselineY - symAsc, baselineY + symDesc, symW, fg);
+        }
+        if (n.c >= 0) {
+          const MathNode& sup = expr.nodes[n.c];
+          int32_t tx = x + (n.width - sup.width) / 2;
+          drawNode(cv, expr, n.c, tx, baselineY - symAsc - 2 - sup.descent, fg, dim);
+        }
+        if (n.b >= 0) {
+          const MathNode& sub = expr.nodes[n.b];
+          int32_t bx = x + (n.width - sub.width) / 2;
+          drawNode(cv, expr, n.b, bx, baselineY + symDesc + 2 + sub.ascent, fg, dim);
+        }
+      } else {
+        if (kind == BO_LIM) {
+          FontMgr::drawUtf8AtBaseline(cv, "lim", 3, x, baselineY, fg, lvl);
+        } else {
+          drawVectorBigOp(cv, kind, x, baselineY - symAsc, baselineY + symDesc, symW, fg);
+        }
+        int32_t lx = x + symW + 1;
+        if (n.c >= 0) {
+          drawNode(cv, expr, n.c, lx, baselineY - symAsc + expr.nodes[n.c].ascent - 1, fg, dim);
+        }
+        if (n.b >= 0) {
+          drawNode(cv, expr, n.b, lx, baselineY + symDesc - expr.nodes[n.b].descent + 1, fg, dim);
+        }
+      }
+      break;
+    }
+
+    case MN_DELIM: {
+      int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
+      const MathNode& inner = expr.nodes[innerId];
+      int totalH = inner.ascent + inner.descent;
+      int dw = std::max(4, std::min(7, 3 + totalH / 12));
+      int lw = (n.leftDelim == '.') ? 0 : dw;
+      int32_t topY = baselineY - n.ascent;
+      int32_t botY = baselineY + n.descent;
+      if (n.leftDelim != '.') drawScaledDelim(cv, n.leftDelim, x, topY, botY, dw, fg);
+      drawNode(cv, expr, innerId, x + lw + 1, baselineY, fg, dim);
+      if (n.rightDelim != '.') drawScaledDelim(cv, n.rightDelim, x + lw + 1 + inner.width, topY, botY, dw, fg);
+      break;
+    }
+
+    case MN_ACCENT: {
+      int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
+      const MathNode& inner = expr.nodes[innerId];
+      AccentKind ak = (AccentKind)n.subKind;
+      int32_t ix = x + (ak == ACC_OVERLINE || ak == ACC_UNDERLINE ? 1 : 0);
+      drawNode(cv, expr, innerId, ix, baselineY, fg, dim);
+      int32_t topY = baselineY - inner.ascent - 2;
+      int32_t cx = ix + inner.width / 2;
+      switch (ak) {
+        case ACC_OVERLINE:
+          cv.drawFastHLine(x, topY, inner.width + 2, fg);
+          break;
+        case ACC_UNDERLINE:
+          cv.drawFastHLine(x, baselineY + inner.descent + 1, inner.width + 2, fg);
+          break;
+        case ACC_BAR:
+          cv.drawFastHLine(ix, topY, std::max<int32_t>(3, inner.width), fg);
+          break;
+        case ACC_VEC: {
+          int32_t len = std::max<int32_t>(5, inner.width);
+          int32_t vx = ix + (inner.width - len) / 2;
+          cv.drawFastHLine(vx, topY, len, fg);
+          cv.drawPixel(vx + len - 2, topY - 1, fg);
+          cv.drawPixel(vx + len - 2, topY + 1, fg);
+          break;
+        }
+        case ACC_HAT:
+          cv.drawLine(cx - 3, topY + 1, cx, topY - 2, fg);
+          cv.drawLine(cx, topY - 2, cx + 3, topY + 1, fg);
+          break;
+        case ACC_DOT:
+          cv.fillRect(cx, topY - 1, 2, 2, fg);
+          break;
+      }
+      break;
+    }
+
+    case MN_MATRIX: {
+      MatrixKind mk = (MatrixKind)n.subKind;
+      int lw = 0, rw = 0;
+      if (mk == MAT_CASES) { lw = 7; rw = 1; }
+      else if (mk == MAT_PAREN || mk == MAT_BRACKET || mk == MAT_VERT) { lw = 6; rw = 6; }
+      int32_t topY = baselineY - n.ascent;
+      int32_t botY = baselineY + n.descent;
+      if (mk == MAT_CASES) {
+        drawScaledDelim(cv, '{', x, topY, botY, 6, fg);
+      } else if (mk == MAT_PAREN) {
+        drawScaledDelim(cv, '(', x, topY, botY, 5, fg);
+        drawScaledDelim(cv, ')', x + n.width - 5, topY, botY, 5, fg);
+      } else if (mk == MAT_BRACKET) {
+        drawScaledDelim(cv, '[', x, topY, botY, 5, fg);
+        drawScaledDelim(cv, ']', x + n.width - 5, topY, botY, 5, fg);
+      } else if (mk == MAT_VERT) {
+        drawScaledDelim(cv, '|', x, topY, botY, 5, fg);
+        drawScaledDelim(cv, '|', x + n.width - 5, topY, botY, 5, fg);
+      }
+
+      int colGap = 8;
+      int rowGap = 3;
+      int32_t ry = topY;
+      for (uint16_t r = 0; r < n.rows; r++) {
+        int32_t rowBase = ry + n.rowAscents[r];
+        int32_t cx = x + lw + 1;
+        for (uint16_t c = 0; c < n.cols; c++) {
+          int32_t cid = n.children[r * n.cols + c];
+          const MathNode& cell = expr.nodes[cid];
+          int32_t cellX = (mk == MAT_CASES) ? cx : (cx + (n.colWidths[c] - cell.width) / 2);
+          drawNode(cv, expr, cid, cellX, rowBase, fg, dim);
+          cx += n.colWidths[c] + colGap;
+        }
+        ry += n.rowAscents[r] + n.rowDescents[r] + rowGap;
+      }
+      break;
+    }
+  }
+}
+
+// =========================================================================
+// Public API
+// =========================================================================
+bool parse(const char* src, size_t len, MathExpr& expr) {
+  expr.clear();
+  if (!src || len == 0) return false;
+  expr.nodes.reserve(std::min<size_t>(64, len + 8));
+  Parser p(src, len, expr);
+  expr.root = p.parseAll();
+  return expr.root >= 0;
+}
+
+void layout(MathExpr& expr, FontLevel baseLevel, bool displayMode) {
+  expr.baseLevel = baseLevel;
+  expr.displayMode = displayMode;
+  if (expr.root < 0) {
+    expr.width = expr.ascent = expr.descent = 0;
+    return;
+  }
+  layoutNode(expr, expr.root, baseLevel, displayMode);
+  const MathNode& r = expr.nodes[expr.root];
+  expr.width = r.width;
+  expr.ascent = r.ascent;
+  expr.descent = r.descent;
+}
+
+void draw(M5Canvas& canvas, const MathExpr& expr, int32_t x, int32_t baselineY,
+          uint32_t fgColor, uint32_t dimColor) {
+  if (expr.root < 0) return;
+  drawNode(canvas, expr, expr.root, x, baselineY, fgColor, dimColor);
+}
+
+} // namespace MathEngine

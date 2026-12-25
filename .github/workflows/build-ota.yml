@@ -1,0 +1,206 @@
+name: Build & Publish StickS3 OTA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'StickS3MathReader/**'
+      - 'AndroidApp/**'
+      - 'tools/fix_apk_zip.java'
+      - '!docs/**'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Arduino CLI packages and libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-m5sticks3-3.3.10-m5gfx-0.3.2-m5u-0.3.2
+
+      - name: Install arduino-cli & M5Stack StickS3 core
+        run: |
+          if ! command -v arduino-cli >/dev/null 2>&1; then
+            curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR=/usr/local/bin sh
+          fi
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/arduino/package_m5stack_index.json
+          arduino-cli core update-index
+          if ! arduino-cli core list | grep -q "m5stack:esp32.*3.3.10"; then
+            arduino-cli core install m5stack:esp32@3.3.10
+          fi
+          arduino-cli lib update-index
+          if ! arduino-cli lib list | grep -q "M5GFX.*0.3.2"; then
+            arduino-cli lib install "M5GFX@0.3.2"
+          fi
+          if ! arduino-cli lib list | grep -q "M5Unified.*0.3.2"; then
+            arduino-cli lib install "M5Unified@0.3.2"
+          fi
+
+      - name: Compile StickS3 Firmware
+        run: |
+          mkdir -p out_fw
+          arduino-cli compile \
+            --fqbn "m5stack:esp32:m5stack_sticks3" \
+            --output-dir build_fw \
+            StickS3MathReader
+          cp build_fw/StickS3MathReader.ino.bootloader.bin out_fw/bootloader.bin
+          cp build_fw/StickS3MathReader.ino.partitions.bin out_fw/partitions.bin
+          cp build_fw/StickS3MathReader.ino.bin out_fw/firmware.bin
+          BOOT_APP0=$(find "$HOME/.arduino15/packages/m5stack" -name "boot_app0.bin" | head -n 1)
+          test -n "$BOOT_APP0"
+          cp "$BOOT_APP0" out_fw/boot_app0.bin
+          ls -lh out_fw/
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Ensure Android SDK 34 build-tools & platform
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME is not set" >&2
+            exit 1
+          fi
+          if [ ! -d "$SDK_ROOT/build-tools/34.0.0" ] || [ ! -d "$SDK_ROOT/platforms/android-34" ]; then
+            SDKMGR=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | head -n 1)
+            yes | "$SDKMGR" --licenses >/dev/null || true
+            "$SDKMGR" "build-tools;34.0.0" "platforms;android-34"
+          fi
+          echo "SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Cache build-deps assets
+        uses: actions/cache@v4
+        with:
+          path: .ci-deps
+          key: sticks3-build-deps-v1
+
+      - name: Download build-deps release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .ci-deps
+          if [ ! -f .ci-deps/sherpa-onnx-2.0.4.aar ] || \
+             [ ! -f .ci-deps/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09.tar.bz2 ] || \
+             [ ! -f .ci-deps/kotlin-stdlib.jar ] || \
+             [ ! -f .ci-deps/r8-9.6.3.jar ]; then
+            gh release download build-deps -D .ci-deps --clobber
+          fi
+          ls -lh .ci-deps/
+
+      - name: Extract Sherpa-ONNX libs and Vietnamese STT model
+        run: |
+          rm -rf .ci-extract AndroidApp/jniLibs AndroidApp/assets/stt_vi
+          mkdir -p .ci-extract/aar .ci-extract/model AndroidApp/jniLibs/arm64-v8a AndroidApp/assets/stt_vi
+          unzip -q .ci-deps/sherpa-onnx-2.0.4.aar -d .ci-extract/aar
+          cp .ci-extract/aar/jni/arm64-v8a/*.so AndroidApp/jniLibs/arm64-v8a/
+          tar -xjf .ci-deps/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09.tar.bz2 -C .ci-extract/model
+          MODEL_DIR=$(find .ci-extract/model -maxdepth 2 -name "tokens.txt" -exec dirname {} \; | head -n 1)
+          test -n "$MODEL_DIR"
+          cp "$MODEL_DIR/encoder.int8.onnx" AndroidApp/assets/stt_vi/encoder.onnx
+          cp "$MODEL_DIR/decoder.onnx" AndroidApp/assets/stt_vi/decoder.onnx
+          cp "$MODEL_DIR/joiner.int8.onnx" AndroidApp/assets/stt_vi/joiner.onnx
+          cp "$MODEL_DIR/tokens.txt" AndroidApp/assets/stt_vi/tokens.txt
+          ls -lh AndroidApp/jniLibs/arm64-v8a/ AndroidApp/assets/stt_vi/
+
+      - name: Build & Sign StickS3Companion.apk
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          BT_DIR="$SDK_ROOT/build-tools/34.0.0"
+          ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
+          SHERPA_JAR=".ci-extract/aar/classes.jar"
+          KOTLIN_JAR=".ci-deps/kotlin-stdlib.jar"
+          R8_JAR=".ci-deps/r8-9.6.3.jar"
+          OUT_BUILD="AndroidApp/build"
+          rm -rf "$OUT_BUILD" out_apk
+          mkdir -p "$OUT_BUILD/gen" "$OUT_BUILD/classes" out_apk
+
+          "$BT_DIR/aapt2" compile --dir AndroidApp/res -o "$OUT_BUILD/res.zip"
+          "$BT_DIR/aapt2" link -I "$ANDROID_JAR" \
+            --manifest AndroidApp/AndroidManifest.xml \
+            -A AndroidApp/assets \
+            --java "$OUT_BUILD/gen" \
+            -o "$OUT_BUILD/unaligned.apk" \
+            "$OUT_BUILD/res.zip"
+
+          find AndroidApp/src "$OUT_BUILD/gen" -name "*.java" > "$OUT_BUILD/java_sources.txt"
+          javac --release 11 -encoding UTF-8 -cp "$ANDROID_JAR:$SHERPA_JAR:$KOTLIN_JAR" \
+            -d "$OUT_BUILD/classes" @"$OUT_BUILD/java_sources.txt"
+
+          find "$OUT_BUILD/classes" -name "*.class" > "$OUT_BUILD/class_files.txt"
+          # Pass class files cleanly into D8
+          mapfile -t CLS_ARR < "$OUT_BUILD/class_files.txt"
+          java -Xmx2g -cp "$R8_JAR" com.android.tools.r8.D8 \
+            --min-api 26 --lib "$ANDROID_JAR" --output "$OUT_BUILD" \
+            "${CLS_ARR[@]}" "$SHERPA_JAR" "$KOTLIN_JAR"
+
+          (cd "$OUT_BUILD" && jar uf unaligned.apk classes.dex)
+          java tools/fix_apk_zip.java "$OUT_BUILD/unaligned.apk" "$OUT_BUILD/unaligned_norm.apk" AndroidApp/jniLibs
+          mv -f "$OUT_BUILD/unaligned_norm.apk" "$OUT_BUILD/unaligned.apk"
+
+          "$BT_DIR/zipalign" -f -p 4 "$OUT_BUILD/unaligned.apk" "$OUT_BUILD/aligned.apk"
+
+          KEYSTORE="AndroidApp/debug.keystore"
+          if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret not set; generating ephemeral debug keystore"
+            keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=StickS3,O=Local,C=VN"
+          fi
+
+          "$BT_DIR/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+            --out out_apk/StickS3Companion.apk "$OUT_BUILD/aligned.apk"
+          "$BT_DIR/apksigner" verify --verbose out_apk/StickS3Companion.apk
+          "$BT_DIR/zipalign" -c -v 4 out_apk/StickS3Companion.apk | grep -E "resources.arsc|lib/arm64-v8a|Verification"
+          ls -lh out_apk/StickS3Companion.apk
+
+      - name: Upload APK & Firmware to GitHub Release "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest \
+              --title "StickS3 Companion & Firmware (latest)" \
+              --notes "Auto-built APK and 4-partition ESP32-S3 firmware from GitHub Actions." \
+              --latest
+          fi
+          gh release upload latest \
+            out_apk/StickS3Companion.apk \
+            out_fw/bootloader.bin \
+            out_fw/partitions.bin \
+            out_fw/boot_app0.bin \
+            out_fw/firmware.bin \
+            --clobber
+
+      - name: Publish OTA files to docs/ (GitHub Pages)
+        run: |
+          mkdir -p docs/fw
+          cp AndroidApp/assets/hot/manifest.json AndroidApp/assets/hot/gemini_bridge.js AndroidApp/assets/hot/config.json docs/
+          cp out_fw/bootloader.bin out_fw/partitions.bin out_fw/boot_app0.bin out_fw/firmware.bin docs/fw/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/
+          if git diff --cached --quiet; then
+            echo "No docs/ changes to commit."
+          else
+            git commit -m "chore(ota): update docs/ manifest and firmware [skip ci]"
+            git push origin HEAD:main
+          fi
