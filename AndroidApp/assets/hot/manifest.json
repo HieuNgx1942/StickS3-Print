@@ -1,8 +1,8 @@
 {
-  "hotVersion": 4,
+  "hotVersion": 5,
   "minNativeVersion": 2,
-  "latestNativeVersion": 8,
-  "changelog": "v2.6: Chuyển OTA & Firmware sang GitHub Pages 24/7 luôn mở (https://hieungx1942.github.io/StickS3-Print), phát APK qua GitHub Releases và hỗ trợ tự tìm mcpBridgeUrl động trong config.json!",
+  "latestNativeVersion": 9,
+  "changelog": "v3.0: Giao diện Mica - Kính lỏng đồng bộ App & Firmware, bỏ emoji, rút gọn tên chức năng, sắp xếp lại thứ tự tab & menu, thêm bộ nhớ đệm phiên tài khoản AI (giữ đăng nhập Google khi cập nhật), tối ưu AGC mic/BLE/USB-C/STT và pin.",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

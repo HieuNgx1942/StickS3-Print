@@ -371,7 +371,7 @@ public class UsbStickS3 {
                     return;
                 }
 
-                postDone(c, true, "ERASE DEVICE THÀNH CÔNG!\nĐã xoá sạch toàn bộ Bootloader, NVS, Firmware và LittleFS. Bấm \"Erase + Cài lại Firmware v2.3\" để nạp lại ngay!", "");
+                postDone(c, true, "Đã xoá sạch Flash (Bootloader, NVS, Firmware, LittleFS). Chọn Nạp FW để cài lại.", "");
             } finally {
                 if (rom != s) rom.close();
             }
@@ -405,7 +405,7 @@ public class UsbStickS3 {
                     postDone(c, false, "Nạp boot_app0.bin thất bại!", "");
                     return;
                 }
-                if (!romFlashImage(rom, "firmware.bin (v2.3)", appBin, 0x010000, c)) {
+                if (!romFlashImage(rom, "firmware.bin", appBin, 0x010000, c)) {
                     postDone(c, false, "Nạp firmware.bin thất bại!", "");
                     return;
                 }
@@ -416,7 +416,7 @@ public class UsbStickS3 {
                 romCommand(rom, 0x04, endPayload, 1500);
                 postProgress(c, "Đang khởi động lại StickS3...");
                 rom.hardReset();
-                postDone(c, true, "ERASE & CÀI LẠI FIRMWARE v2.3 THÀNH CÔNG!\nStickS3 đang tự format LittleFS sạch và khởi động sáng màn hình!", "");
+                postDone(c, true, "Đã nạp xong Firmware. StickS3 đang khởi động lại.", "");
             } finally {
                 if (rom != s) rom.close();
             }
@@ -448,7 +448,7 @@ public class UsbStickS3 {
             try {
                 String bootLog = s2.readText(2600).trim();
                 if (bootLog.isEmpty()) {
-                    postDone(c, false, "Đã Reset cứng StickS3 nhưng không nhận được log.\nNếu máy vẫn bật tắt liên tục, hãy chọn \"Erase + Cài lại Firmware v2.3\"!", "");
+                    postDone(c, false, "Đã reset nhưng chưa nhận được log. Nếu máy vẫn bật tắt liên tục, chọn Nạp FW.", "");
                 } else {
                     postDone(c, true, "Đã Reset cứng StickS3 & đọc được log bên dưới.", bootLog);
                 }
@@ -491,8 +491,8 @@ public class UsbStickS3 {
             String finalLog = log.toString().trim();
             boolean ok = finalLog.contains("OK FIX_DEEP") || finalLog.contains("OK OPEN") || deleted > 0;
             postDone(c, ok,
-                ok ? ("Đã dọn sạch Flash (" + deleted + " file lỗi/tạm) & mở bài mẫu!")
-                   : "Không nhận được phản hồi Serial. Hãy thử \"Erase + Cài lại Firmware v2.3\"!",
+                ok ? ("Đã dọn Flash (" + deleted + " tệp) và mở bài mẫu.")
+                   : "Không nhận được phản hồi Serial. Hãy thử Nạp FW.",
                 finalLog);
         });
     }
@@ -500,10 +500,42 @@ public class UsbStickS3 {
     public void listDocsOverUsb(Callback cb) {
         withPermission(cb, (s, c) -> {
             drainQuietly(s, 60);
-            postProgress(c, "Đang đọc danh sách file trên StickS3 qua USB-C...");
+            postProgress(c, "Đang đọc danh sách tệp USB-C...");
             s.writeLine("LIST");
-            String reply = s.readText(900);
-            postDone(c, true, "Đã tải danh sách file qua USB-C.", reply);
+            String reply = s.readText(950);
+            postDone(c, true, "Đã tải danh sách USB-C.", reply);
+        });
+    }
+
+    public void clearUserDocsOverUsb(Callback cb) {
+        withPermission(cb, (s, c) -> {
+            drainQuietly(s, 60);
+            postProgress(c, "Đang dọn tệp người dùng qua USB-C...");
+            s.writeLine("CLEAR_USER");
+            String resp = s.readText(900).trim();
+            if (resp.contains("OK CLEAR_USER")) {
+                postDone(c, true, "Đã dọn tệp đã tải trên StickS3.", resp);
+                return;
+            }
+            // Fallback for older firmware without CLEAR_USER
+            s.writeLine("LIST");
+            String listReply = s.readText(900);
+            int deleted = 0;
+            for (String line : listReply.split("\n")) {
+                line = line.trim();
+                if (line.startsWith("DOC ")) {
+                    String[] p = line.split("\\s+");
+                    if (p.length >= 2) {
+                        String n = p[1].trim();
+                        if (!n.startsWith("01_") && !n.startsWith("02_") && !n.startsWith("03_")) {
+                            s.writeLine("DEL " + n);
+                            s.readText(300);
+                            deleted++;
+                        }
+                    }
+                }
+            }
+            postDone(c, true, "Đã xoá " + deleted + " tệp qua USB-C.", listReply);
         });
     }
 

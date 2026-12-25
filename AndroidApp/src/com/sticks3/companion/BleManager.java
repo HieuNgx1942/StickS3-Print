@@ -40,7 +40,16 @@ public class BleManager {
     private BluetoothGattCharacteristic rxChar;
     private boolean connected = false;
     private boolean scanning = false;
+    private boolean manualDisconnect = false;
+    private int reconnectAttempts = 0;
+    private static final int MAX_RECONNECT_ATTEMPTS = 5;
     private int mtuPayload = 20; // safe default until MTU callback succeeds
+
+    private final Runnable reconnectTask = () -> {
+        if (!manualDisconnect && !connected && !scanning) {
+            scanAndConnectInternal(true);
+        }
+    };
 
     // TX queue (strictly serialized with retry + watchdog so txBusy can never deadlock)
     private static final int MAX_TX_RETRIES = 8;
@@ -112,8 +121,15 @@ public class BleManager {
     }
 
     public void scanAndConnect() {
+        manualDisconnect = false;
+        reconnectAttempts = 0;
+        mainHandler.removeCallbacks(reconnectTask);
+        scanAndConnectInternal(false);
+    }
+
+    private void scanAndConnectInternal(boolean isAutoRetry) {
         if (adapter == null || !adapter.isEnabled()) {
-            postState("Hãy bật Bluetooth trước", false);
+            postState("Bật Bluetooth để kết nối", false);
             return;
         }
         if (connected) {
@@ -126,7 +142,7 @@ public class BleManager {
             postState("Thiết bị không hỗ trợ BLE", false);
             return;
         }
-        postState("Đang tìm M5StickS3-Reader...", false);
+        postState(isAutoRetry ? "Đang nối lại S3..." : "Đang tìm StickS3...", false);
         scanning = true;
         ScanSettings settings = new ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -135,14 +151,29 @@ public class BleManager {
         mainHandler.postDelayed(() -> {
             if (scanning && !connected) {
                 stopScan();
-                postState("Không thấy StickS3 (kiểm tra BLE)", false);
+                if (!manualDisconnect && reconnectAttempts < MAX_RECONNECT_ATTEMPTS && isAutoRetry) {
+                    scheduleAutoReconnect();
+                } else {
+                    postState("Không thấy StickS3", false);
+                }
             }
         }, 12000);
     }
 
+    private void scheduleAutoReconnect() {
+        if (manualDisconnect || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) return;
+        reconnectAttempts++;
+        long delayMs = reconnectAttempts * 2000L;
+        mainHandler.removeCallbacks(reconnectTask);
+        mainHandler.postDelayed(reconnectTask, delayMs);
+    }
+
     public void disconnect() {
+        manualDisconnect = true;
+        reconnectAttempts = 0;
+        mainHandler.removeCallbacks(reconnectTask);
         stopScan();
-        resetTxStateLocked();
+        resetTxStateLocked(false);
         if (gatt != null) {
             try { gatt.disconnect(); gatt.close(); } catch (Exception ignored) {}
             gatt = null;
@@ -152,14 +183,20 @@ public class BleManager {
         postState("Chưa kết nối", false);
     }
 
-    private void resetTxStateLocked() {
+    private void resetTxStateLocked(boolean notifyAbort) {
+        boolean wasSendingText;
         mainHandler.removeCallbacks(txWatchdog);
         synchronized (txQueue) {
+            wasSendingText = sendingText;
             txQueue.clear();
             txBusy = false;
             sendingText = false;
             inFlightPacket = null;
             inFlightRetries = 0;
+        }
+        docListBuf = null;
+        if (notifyAbort && wasSendingText) {
+            mainHandler.post(() -> listener.onTextSent(false, "Mất kết nối BLE khi đang gửi"));
         }
     }
 
@@ -197,14 +234,21 @@ public class BleManager {
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connected = true;
+                reconnectAttempts = 0;
+                mainHandler.removeCallbacks(reconnectTask);
                 postState("Đang cấu hình BLE...", true);
                 g.requestMtu(517);
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connected = false;
                 rxChar = null;
                 statusRequestedOnConnect = false;
-                resetTxStateLocked();
-                postState("Mất kết nối StickS3", false);
+                resetTxStateLocked(true);
+                if (!manualDisconnect) {
+                    postState("Mất kết nối — đang nối lại...", false);
+                    scheduleAutoReconnect();
+                } else {
+                    postState("Đã ngắt kết nối", false);
+                }
             }
         }
 
@@ -334,7 +378,7 @@ public class BleManager {
                         }
                     }
                     if (!txQueue.isEmpty()) {
-                        long paceMs = txIsMultiChunk ? 8L : 0L;
+                        long paceMs = txIsMultiChunk ? 3L : 0L;
                         if (paceMs > 0) {
                             mainHandler.postDelayed(() -> {
                                 synchronized (txQueue) {
@@ -469,6 +513,11 @@ public class BleManager {
         pkt[0] = 0x09;
         System.arraycopy(nb, 0, pkt, 1, nb.length);
         enqueuePacket(pkt, false);
+    }
+
+    public void clearUserDocsOnS3() {
+        if (!isConnected()) return;
+        enqueuePacket(new byte[]{0x0A}, false);
     }
 
     public void requestStatus() {

@@ -29,8 +29,8 @@ import java.nio.charset.StandardCharsets;
  * - Detects when a native APK update is required/available and downloads + launches 1-tap install.
  */
 public class HotUpdater {
-    public static final int NATIVE_VERSION_CODE = 8;
-    public static final String NATIVE_VERSION_NAME = "2.6";
+    public static final int NATIVE_VERSION_CODE = 9;
+    public static final String NATIVE_VERSION_NAME = "3.0";
     public static final String DEFAULT_OTA_URL = "https://hieungx1942.github.io/StickS3-Print";
 
     private static final String PREFS = "sticks3_prefs";
@@ -200,15 +200,13 @@ public class HotUpdater {
     }
 
     public void downloadApkAndInstall(Activity act, String apkFullUrl, ProgressCallback cb) {
+        // Flush AI account cookies to persistent cache BEFORE launching APK installer
+        AiSessionCache.flushAndBackupCookiesOnly(act);
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(apkFullUrl + (apkFullUrl.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis());
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setInstanceFollowRedirects(true);
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(120000);
-                conn.setRequestProperty("Cache-Control", "no-cache");
+                String startUrl = apkFullUrl + (apkFullUrl.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis();
+                conn = openWithRedirects(startUrl, 12000, 120000);
                 int code = conn.getResponseCode();
                 if (code != 200) {
                     main.post(() -> cb.onDone(false, "HTTP " + code));
@@ -235,8 +233,9 @@ public class HotUpdater {
                 }
                 main.post(() -> {
                     cb.onProgress(100);
+                    AiSessionCache.flushAndBackupCookiesOnly(act);
                     launchApkInstaller(act);
-                    cb.onDone(true, "Đã tải xong APK — bấm Cài đặt!");
+                    cb.onDone(true, "Đã tải APK — bấm Cài đặt");
                 });
             } catch (Exception e) {
                 main.post(() -> cb.onDone(false, "Lỗi tải APK: " + e.getMessage()));
@@ -279,13 +278,30 @@ public class HotUpdater {
         return new String(httpGetBytes(u), StandardCharsets.UTF_8);
     }
 
+    private static HttpURLConnection openWithRedirects(String urlStr, int connectMs, int readMs) throws Exception {
+        String cur = urlStr;
+        for (int hops = 0; hops < 6; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            conn.setRequestProperty("User-Agent", "StickS3Companion/" + NATIVE_VERSION_NAME);
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) throw new Exception("Redirect rỗng (HTTP " + code + ")");
+                cur = new URL(new URL(cur), loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("Quá nhiều lần chuyển hướng HTTP");
+    }
+
     private static byte[] httpGetBytes(String urlStr) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(12000);
-        conn.setRequestProperty("Cache-Control", "no-cache");
-        conn.setRequestProperty("User-Agent", "StickS3Companion/" + NATIVE_VERSION_NAME);
+        HttpURLConnection conn = openWithRedirects(urlStr, 8000, 15000);
         try {
             int code = conn.getResponseCode();
             if (code != 200) throw new Exception("HTTP " + code);

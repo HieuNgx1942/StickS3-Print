@@ -33,6 +33,7 @@ static FixCallback          g_fixCb       = nullptr;
 static DocNameCallback      g_openDocCb   = nullptr;
 static DocNameCallback      g_delDocCb    = nullptr;
 static ListDocsCallback     g_listDocsCb  = nullptr;
+static ListDocsCallback     g_clearDocsCb = nullptr;
 
 // Pending events consumed safely on main loop (never touch Display/LittleFS inside BLE callback!)
 static volatile bool g_rxDone         = false;
@@ -44,16 +45,25 @@ static char          g_rxStatusBuf[161] = {0};
 static volatile bool g_fixPending     = false;
 static volatile uint8_t g_fixMode     = 0;
 static volatile bool g_listDocsReq    = false;
-static volatile bool g_openDocReq     = false;
-static volatile bool g_delDocReq      = false;
-static char          g_rxDocNameBuf[65] = {0};
+static volatile bool g_clearDocsReq   = false;
 
-// Live voice streaming state
+// Thread-safe 8-slot ring queue for rapid OPEN/DEL BLE commands
+struct DocOp {
+  uint8_t op; // 0x08=open, 0x09=delete
+  char name[65];
+};
+static constexpr size_t DOC_Q_SIZE = 8;
+static DocOp  g_docQ[DOC_Q_SIZE];
+static size_t g_docQHead = 0;
+static size_t g_docQTail = 0;
+
+// Live voice streaming state with smooth AGC
 static bool     g_streaming        = false;
 static int32_t  g_streamPred       = 0;
 static int      g_streamIdx        = 0;
 static uint32_t g_streamTotalBytes = 0;
 static size_t   g_streamChunkMax   = 180;
+static float    g_streamGain       = 2.0f;
 
 // RX Text Reassembly (PSRAM)
 static uint8_t* g_rxBuf     = nullptr;
@@ -67,19 +77,26 @@ static void drawProgressUi(M5Canvas& cv, const ThemeColors& th,
                            const char* header, const char* line1, int pct) {
   int w = cv.width();
   int h = cv.height();
-  cv.fillSprite(th.menuBg);
+  cv.fillSprite(th.bg);
   cv.fillRect(0, 0, w, 18, th.statusBg);
-  cv.drawFastHLine(0, 17, w, th.accent);
-  FontMgr::drawUtf8Px(cv, header, 6, 13, th.accent, 10);
+  cv.drawFastHLine(0, 0, w, th.glassSheen);
+  cv.drawFastHLine(0, 17, w, th.rule);
+  FontMgr::drawUtf8Px(cv, header, 8, 13, th.accent, 10);
 
-  int cy = h / 2 - 10;
+  int cardX = 8, cardY = 26, cardW = w - 16, cardH = h - 38;
+  cv.fillRoundRect(cardX, cardY, cardW, cardH, 8, th.glassCard);
+  cv.drawRoundRect(cardX, cardY, cardW, cardH, 8, th.menuBorder);
+  cv.drawFastHLine(cardX + 6, cardY + 1, cardW - 12, th.glassSheen);
+
+  int cy = cardY + cardH / 2 - 8;
   int w1 = FontMgr::measureUtf8Px(line1, 13);
-  FontMgr::drawUtf8Px(cv, line1, std::max<int>(6, (w - w1) / 2), cy, th.bold, 13);
+  FontMgr::drawUtf8Px(cv, line1, std::max<int>(cardX + 6, (w - w1) / 2), cy, th.bold, 13);
 
-  int bx = 18, bw = w - 36, by = cy + 16;
-  cv.fillRoundRect(bx, by, bw, 8, 3, th.scrollTrack);
+  int bx = cardX + 12, bw = cardW - 24, by = cardY + cardH - 18;
+  cv.fillRoundRect(bx, by, bw, 7, 3, th.scrollTrack);
+  cv.drawRoundRect(bx, by, bw, 7, 3, th.menuBorder);
   int fw = (bw * std::clamp<int>(pct, 0, 100)) / 100;
-  if (fw > 2) cv.fillRoundRect(bx, by, fw, 8, 3, th.accent);
+  if (fw > 2) cv.fillRoundRect(bx, by, fw, 7, 3, th.accent);
 
   cv.pushSprite(0, 0);
 }
@@ -179,13 +196,18 @@ class RxCB : public BLECharacteristicCallbacks {
       g_fixPending = true;
     } else if (cmd == 0x07) {
       g_listDocsReq = true;
+    } else if (cmd == 0x0A) {
+      g_clearDocsReq = true;
     } else if ((cmd == 0x08 || cmd == 0x09) && len > 1) {
       size_t n = std::min<size_t>(len - 1, 64);
       portENTER_CRITICAL(&g_mux);
-      memcpy(g_rxDocNameBuf, data + 1, n);
-      g_rxDocNameBuf[n] = '\0';
-      if (cmd == 0x08) g_openDocReq = true;
-      else g_delDocReq = true;
+      size_t nextHead = (g_docQHead + 1) % DOC_Q_SIZE;
+      if (nextHead != g_docQTail) {
+        g_docQ[g_docQHead].op = cmd;
+        memcpy(g_docQ[g_docQHead].name, data + 1, n);
+        g_docQ[g_docQHead].name[n] = '\0';
+        g_docQHead = nextHead;
+      }
       portEXIT_CRITICAL(&g_mux);
     }
   }
@@ -243,6 +265,14 @@ void setFixCallback(FixCallback cb)                   { g_fixCb = std::move(cb);
 void setOpenDocCallback(DocNameCallback cb)           { g_openDocCb = std::move(cb); }
 void setDeleteDocCallback(DocNameCallback cb)         { g_delDocCb = std::move(cb); }
 void setListDocsCallback(ListDocsCallback cb)         { g_listDocsCb = std::move(cb); }
+void setClearUserDocsCallback(ListDocsCallback cb)    { g_clearDocsCb = std::move(cb); }
+
+void notifyBattery(int batteryPct, bool isCharging) {
+  if (!g_connected || !g_txChar) return;
+  uint8_t pkt[3] = { 0x13, (uint8_t)std::clamp<int>(batteryPct, 0, 100), (uint8_t)(isCharging ? 1 : 0) };
+  g_txChar->setValue(pkt, sizeof(pkt));
+  g_txChar->notify();
+}
 
 void sendDocList(const String& payload) {
   if (!g_connected || !g_txChar) return;
@@ -371,18 +401,24 @@ void tick(int batteryPct, bool isCharging) {
     if (g_listDocsCb) g_listDocsCb();
   }
 
-  if (g_openDocReq || g_delDocReq) {
-    bool doOpen = false, doDel = false;
-    char nameBuf[65];
+  if (g_clearDocsReq) {
+    g_clearDocsReq = false;
+    if (g_clearDocsCb) g_clearDocsCb();
+  }
+
+  while (true) {
+    DocOp item;
+    bool hasItem = false;
     portENTER_CRITICAL(&g_mux);
-    doOpen = g_openDocReq;
-    doDel = g_delDocReq;
-    g_openDocReq = false;
-    g_delDocReq = false;
-    memcpy(nameBuf, g_rxDocNameBuf, sizeof(nameBuf));
+    if (g_docQTail != g_docQHead) {
+      item = g_docQ[g_docQTail];
+      g_docQTail = (g_docQTail + 1) % DOC_Q_SIZE;
+      hasItem = true;
+    }
     portEXIT_CRITICAL(&g_mux);
-    if (doOpen && g_openDocCb && nameBuf[0]) g_openDocCb(String(nameBuf));
-    if (doDel && g_delDocCb && nameBuf[0]) g_delDocCb(String(nameBuf));
+    if (!hasItem) break;
+    if (item.op == 0x08 && g_openDocCb && item.name[0]) g_openDocCb(String(item.name));
+    if (item.op == 0x09 && g_delDocCb && item.name[0]) g_delDocCb(String(item.name));
   }
 
   if (g_rxDone) {
@@ -422,6 +458,7 @@ bool beginVoiceStream(uint32_t sampleRate) {
   g_streamPred = 0;
   g_streamIdx = 0;
   g_streamTotalBytes = 0;
+  g_streamGain = 2.0f;
   g_streaming = true;
 
   // [0x10, 0(u32 LE = live stream), sampleRate(u32 LE), 0(u16 LE)]
@@ -444,13 +481,29 @@ bool sendVoicePcmChunk(const int16_t* pcm, size_t sampleCount) {
   uint8_t* adpcm = (adpcmLen <= sizeof(stackBuf)) ? stackBuf : (uint8_t*)malloc(adpcmLen);
   if (!adpcm) return false;
 
+  // Smooth real-time AGC (target RMS ~4000, gain 1.0..6.0x) with soft limiting
+  int64_t sumSq = 0;
+  for (size_t i = 0; i < sampleCount; i++) {
+    int32_t v = pcm[i];
+    sumSq += (int64_t)v * v;
+  }
+  float rms = sqrtf((float)sumSq / (float)sampleCount);
+  if (rms > 80.0f) {
+    float desired = 4000.0f / rms;
+    desired = std::clamp<float>(desired, 1.0f, 6.0f);
+    g_streamGain = g_streamGain * 0.65f + desired * 0.35f;
+  }
+  const float gain = g_streamGain;
+
   for (size_t i = 0; i < sampleCount; i += 2) {
-    int32_t s0 = (int32_t)pcm[i] * 2;
-    if (s0 > 32767) s0 = 32767;
-    if (s0 < -32768) s0 = -32768;
-    int32_t s1 = (i + 1 < sampleCount) ? ((int32_t)pcm[i + 1] * 2) : 0;
-    if (s1 > 32767) s1 = 32767;
-    if (s1 < -32768) s1 = -32768;
+    int32_t s0 = (int32_t)((float)pcm[i] * gain);
+    if (s0 > 31500) s0 = 31500 + (s0 - 31500) / 4;
+    if (s0 < -31500) s0 = -31500 + (s0 + 31500) / 4;
+    s0 = std::clamp<int32_t>(s0, -32768, 32767);
+    int32_t s1 = (i + 1 < sampleCount) ? (int32_t)((float)pcm[i + 1] * gain) : 0;
+    if (s1 > 31500) s1 = 31500 + (s1 - 31500) / 4;
+    if (s1 < -31500) s1 = -31500 + (s1 + 31500) / 4;
+    s1 = std::clamp<int32_t>(s1, -32768, 32767);
     uint8_t n0 = encodeImaNibble((int16_t)s0, g_streamPred, g_streamIdx);
     uint8_t n1 = encodeImaNibble((int16_t)s1, g_streamPred, g_streamIdx);
     adpcm[i / 2] = (uint8_t)((n0 & 0x0F) | ((n1 & 0x0F) << 4));
@@ -529,12 +582,14 @@ bool sendPcmAsAdpcm(const int16_t* pcm, size_t sampleCount, uint32_t sampleRate,
   g_txChar->notify();
   delay(20);
 
+  uint16_t mtu = g_server ? g_server->getPeerMTU(g_server->getConnId()) : 23;
+  size_t maxChunk = std::clamp<size_t>((mtu > 23 ? (size_t)(mtu - 5) : 19), 19, TX_CHUNK_BYTES);
   uint8_t pkt[1 + TX_CHUNK_BYTES];
   pkt[0] = 0x11;
   size_t sent = 0;
   int lastPct = -1;
   while (sent < adpcmLen && g_connected) {
-    size_t n = std::min<size_t>(TX_CHUNK_BYTES, adpcmLen - sent);
+    size_t n = std::min<size_t>(maxChunk, adpcmLen - sent);
     memcpy(pkt + 1, adpcm + sent, n);
     g_txChar->setValue(pkt, 1 + n);
     g_txChar->notify();
@@ -543,9 +598,9 @@ bool sendPcmAsAdpcm(const int16_t* pcm, size_t sampleCount, uint32_t sampleRate,
     int pct = (int)(sent * 100 / adpcmLen);
     if (pct >= lastPct + 10 || sent == adpcmLen) {
       lastPct = pct;
-      drawProgressUi(canvas, theme, "GỬI ÂM THANH (BLE)", "Đang truyền sang ĐT...", pct);
+      drawProgressUi(canvas, theme, "GỬI ÂM THANH", "Đang truyền BLE...", pct);
     }
-    delay(12);
+    delay(10);
   }
 
   free(adpcm);

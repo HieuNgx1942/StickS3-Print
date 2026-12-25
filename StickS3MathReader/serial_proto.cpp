@@ -1,6 +1,8 @@
 #include "serial_proto.h"
 #include "storage.h"
 #include "font_manager.h"
+#include <esp_heap_caps.h>
+#include <algorithm>
 
 namespace SerialProto {
 
@@ -11,8 +13,24 @@ static String g_lineBuf;
 static bool g_receivingRaw = false;
 static bool g_rawIsDisplay = false;
 static String g_putName;
-static size_t g_putRemaining = 0;
-static String g_putData;
+static size_t g_putExpected = 0;
+static size_t g_putGot = 0;
+static uint8_t* g_putBuf = nullptr;
+static uint32_t g_lastRawMs = 0;
+
+static constexpr uint32_t RAW_TIMEOUT_MS = 10000;
+static constexpr size_t MAX_RAW_BYTES = 400000;
+
+static void abortRaw() {
+  if (g_putBuf) {
+    free(g_putBuf);
+    g_putBuf = nullptr;
+  }
+  g_receivingRaw = false;
+  g_putExpected = 0;
+  g_putGot = 0;
+  g_putName = "";
+}
 
 void init(OpenDocCallback openCb, DisplayCallback displayCb, FixCallback fixCb) {
   g_openCb = std::move(openCb);
@@ -43,7 +61,23 @@ static void handleCommand(const String& cmdLine) {
     return;
   }
 
+  if (line.equalsIgnoreCase("CLEAR_USER")) {
+    auto docs = Storage::listDocs();
+    int removed = 0;
+    for (const auto& d : docs) {
+      if (!d.name.startsWith("01_") && !d.name.startsWith("02_") && !d.name.startsWith("03_")) {
+        if (Storage::deleteDoc(d.name)) removed++;
+      }
+    }
+    Storage::seedDefaultsIfEmpty();
+    auto rem = Storage::listDocs();
+    if (!rem.empty() && g_openCb) g_openCb(rem[0].name);
+    Serial.printf("OK CLEAR_USER %d\n", removed);
+    return;
+  }
+
   if (line.equalsIgnoreCase("LIST")) {
+    Serial.printf("USED %lu %lu\n", (unsigned long)Storage::usedBytes(), (unsigned long)Storage::totalBytes());
     auto docs = Storage::listDocs();
     for (const auto& d : docs) {
       Serial.printf("DOC %s %lu\n", d.name.c_str(), (unsigned long)d.sizeBytes);
@@ -85,15 +119,23 @@ static void handleCommand(const String& cmdLine) {
     }
     String rawName = rest.substring(0, sp);
     long byteLen = rest.substring(sp + 1).toInt();
-    if (byteLen <= 0 || byteLen > 400000) {
+    if (byteLen <= 0 || (size_t)byteLen > MAX_RAW_BYTES) {
       Serial.println("ERR BAD_LEN");
+      return;
+    }
+    abortRaw();
+    uint8_t* buf = (uint8_t*)heap_caps_malloc((size_t)byteLen + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) buf = (uint8_t*)malloc((size_t)byteLen + 1);
+    if (!buf) {
+      Serial.println("ERR OOM");
       return;
     }
     g_rawIsDisplay = isDisp;
     g_putName = isDisp ? rawName : Storage::sanitizeName(rawName);
-    g_putRemaining = (size_t)byteLen;
-    g_putData = "";
-    g_putData.reserve(g_putRemaining + 1);
+    g_putBuf = buf;
+    g_putExpected = (size_t)byteLen;
+    g_putGot = 0;
+    g_lastRawMs = millis();
     g_receivingRaw = true;
     Serial.println("READY");
     return;
@@ -128,28 +170,35 @@ static void handleCommand(const String& cmdLine) {
 }
 
 void tick() {
+  if (g_receivingRaw && (millis() - g_lastRawMs > RAW_TIMEOUT_MS)) {
+    abortRaw();
+    Serial.println("ERR TIMEOUT");
+  }
+
   while (Serial.available()) {
-    if (g_receivingRaw) {
-      uint8_t buf[128];
-      size_t want = std::min<size_t>(sizeof(buf), g_putRemaining);
-      size_t got = Serial.readBytes((char*)buf, want);
+    if (g_receivingRaw && g_putBuf) {
+      size_t remain = g_putExpected - g_putGot;
+      size_t want = std::min<size_t>(256, remain);
+      size_t got = Serial.readBytes((char*)(g_putBuf + g_putGot), want);
       if (got > 0) {
-        g_putData.concat((const char*)buf, (unsigned int)got);
-        g_putRemaining -= got;
+        g_putGot += got;
+        g_lastRawMs = millis();
       }
-      if (g_putRemaining == 0) {
-        g_receivingRaw = false;
-        String norm = FontMgr::normalizeVietnameseUtf8(g_putData);
-        if (g_rawIsDisplay) {
-          if (g_displayCb) g_displayCb(g_putName, norm);
-          Serial.printf("OK DISPLAY %s %lu\n", g_putName.c_str(), (unsigned long)norm.length());
-        } else if (Storage::writeDoc(g_putName, norm)) {
-          if (g_openCb) g_openCb(g_putName);
-          Serial.printf("OK PUT %s %lu\n", g_putName.c_str(), (unsigned long)norm.length());
+      if (g_putGot >= g_putExpected) {
+        g_putBuf[g_putExpected] = '\0';
+        String norm = FontMgr::normalizeVietnameseUtf8(String((const char*)g_putBuf, g_putExpected));
+        String name = g_putName;
+        bool isDisp = g_rawIsDisplay;
+        abortRaw();
+        if (isDisp) {
+          if (g_displayCb) g_displayCb(name, norm);
+          Serial.printf("OK DISPLAY %s %lu\n", name.c_str(), (unsigned long)norm.length());
+        } else if (Storage::writeDoc(name, norm)) {
+          if (g_openCb) g_openCb(name);
+          Serial.printf("OK PUT %s %lu\n", name.c_str(), (unsigned long)norm.length());
         } else {
           Serial.println("ERR WRITE_FAIL");
         }
-        g_putData = "";
       }
     } else {
       char ch = (char)Serial.read();

@@ -39,49 +39,55 @@ struct ThemeColors {
   uint32_t menuSelFg;
   uint32_t menuBorder;
   uint32_t accent;
+  uint32_t glassCard;
+  uint32_t glassSheen;
 };
 
 static inline const ThemeColors& getThemeColors(ThemeId id) {
   static const ThemeColors THEMES[4] = {
-    // THEME_DARK (high-contrast crisp OLED-like)
+    // THEME_DARK ("Mica Tối" — high-contrast obsidian frosted glass, low-power default)
     {
-      "Tối",
-      0x0E1218, 0xEDF2F7, 0x63C5FF, 0xFFFFFF,
-      0xFFE082, 0xB8C7D9,
-      0x1A222E, 0x9FB3C8, 0x334155,
-      0x1E293B, 0x64748B,
-      0x161D27, 0x2563EB, 0xFFFFFF, 0x3B4C66,
-      0x38BDF8
+      "Mica Tối",
+      0x080D16, 0xF2F6FC, 0x5CC8FF, 0xFFFFFF,
+      0xFDE68A, 0xA8BAD0,
+      0x111A2A, 0x9BB0C8, 0x22324A,
+      0x172336, 0x5B7494,
+      0x0C1320, 0x1A3A5C, 0xFFFFFF, 0x2D4263,
+      0x5CC8FF,
+      0x111A2A, 0x2D4263
     },
-    // THEME_LIGHT (pure crisp daylight)
+    // THEME_LIGHT ("Sáng" — crisp frosted white)
     {
       "Sáng",
-      0xFFFFFF, 0x111827, 0x1D4ED8, 0x000000,
-      0x7C2D12, 0x4B5563,
-      0xE5E7EB, 0x374151, 0xCBD5E1,
-      0xE2E8F0, 0x64748B,
-      0xF8FAFC, 0x2563EB, 0xFFFFFF, 0x94A3B8,
-      0x1D4ED8
+      0xF8FAFC, 0x0F172A, 0x1D4ED8, 0x000000,
+      0x7C2D12, 0x475569,
+      0xE8EEF7, 0x334155, 0xCBD5E1,
+      0xDCE5F2, 0x64748B,
+      0xEEF3FA, 0xDBEAFE, 0x0F172A, 0xB8C7DC,
+      0x1D4ED8,
+      0xE8EEF7, 0xFFFFFF
     },
-    // THEME_SEPIA (warm paper reading)
+    // THEME_SEPIA ("Giấy Ấm" — warm frosted paper)
     {
-      "Giấy",
-      0xF4ECD8, 0x2C2418, 0x8B3A1E, 0x1A120B,
-      0x1E3A5F, 0x5C4D3C,
-      0xE4D8BE, 0x4A3D2C, 0xC4B494,
-      0xE0D4B8, 0x8C7A5B,
-      0xEFE5CD, 0x8B3A1E, 0xFFF9EC, 0xB8A682,
-      0x8B3A1E
+      "Giấy Ấm",
+      0xF3EBDC, 0x231B12, 0x8A3B1B, 0x120C06,
+      0x124066, 0x5A4B3A,
+      0xE6DAC4, 0x4A3D2C, 0xC8B89C,
+      0xE0D4BE, 0x8A785A,
+      0xEDE2CE, 0xDFCFAF, 0x1A120B, 0xC0AE8E,
+      0x8A3B1B,
+      0xE6DAC4, 0xFBF5EA
     },
-    // THEME_BLUE (soft night blue)
+    // THEME_BLUE ("Kính Xanh" — deep liquid navy)
     {
-      "Xanh",
-      0x0B192C, 0xE2ECF5, 0x7DD3FC, 0xFFFFFF,
-      0xFDE68A, 0x94A3B8,
-      0x132A45, 0x9EC5E5, 0x284B70,
-      0x153150, 0x4D80B3,
-      0x11253E, 0x0284C7, 0xFFFFFF, 0x386694,
-      0x38BDF8
+      "Kính Xanh",
+      0x071324, 0xEEF6FF, 0x67D1FF, 0xFFFFFF,
+      0xFDE68A, 0x99B4CF,
+      0x10223A, 0x9FC1E0, 0x233E60,
+      0x132A46, 0x4C80B0,
+      0x0B1A2E, 0x14416E, 0xFFFFFF, 0x2E527D,
+      0x38BDF8,
+      0x10223A, 0x2E527D
     }
   };
   return THEMES[(uint8_t)id % 4];
@@ -98,7 +104,7 @@ struct AppSettings {
 };
 
 static inline uint8_t getBrightnessValue(uint8_t idx) {
-  static const uint8_t vals[4] = { 48, 108, 168, 230 }; // Cap max below 255 to reduce heat & extend LCD LED life
+  static const uint8_t vals[4] = { 52, 112, 172, 228 }; // Balanced readability, heat & LED lifetime
   return vals[idx % 4];
 }
 

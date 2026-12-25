@@ -73,8 +73,8 @@ static bool g_sleeping = false;
 static constexpr uint32_t DOUBLE_CLICK_MS   = 250;
 static constexpr uint32_t HOLD_DELAY_MS     = 320;
 static constexpr uint32_t REPEAT_STEP_MS    = 35;
-static constexpr uint32_t AUTO_DIM_MS       = 45000;  // 45s idle -> dim backlight
-static constexpr uint32_t AUTO_SLEEP_MS     = 180000; // 3min idle (Wi-Fi OFF) -> sleep LCD
+static constexpr uint32_t AUTO_DIM_MS       = 40000;  // 40s idle -> soft dim (still readable!)
+static constexpr uint32_t AUTO_SLEEP_MS     = 150000; // 2.5min idle (Wi-Fi OFF) -> sleep LCD
 static constexpr uint32_t WIFI_IDLE_OFF_MS  = 600000; // 10min Wi-Fi idle -> auto stop Wi-Fi
 static constexpr uint32_t BLE_IDLE_OFF_MS   = 900000; // 15min BLE disconnected -> auto stop BLE
 static constexpr uint32_t SCROLL_SAVE_MS    = 15000;  // 15s debounce for NVS wear protection
@@ -194,7 +194,10 @@ static void updateBattery() {
   bool changed = false;
   if (lvl >= 0 && lvl <= 100 && lvl != g_batPct) { g_batPct = lvl; changed = true; }
   if (chg != g_charging) { g_charging = chg; changed = true; }
-  if (changed && !g_sleeping) g_dirty = true;
+  if (changed) {
+    BleLink::notifyBattery(g_batPct, g_charging);
+    if (!g_sleeping) g_dirty = true;
+  }
 }
 
 // =========================================================================
@@ -241,74 +244,44 @@ static void startRecordToPhone(bool fromRemote = false) {
 }
 
 // =========================================================================
-// Menu definitions
+// Menu definitions (reordered & concise, zero emojis)
 // =========================================================================
 static constexpr int MENU_ITEM_COUNT = 12;
 
 static String getMenuLabel(int idx) {
   LinkMode lm = WebPortal::getMode();
   switch (idx) {
-    case 0: return "Hỏi AI giọng nói (2×A)";
-    case 1:
-      if (!BleLink::isEnabled()) return "Bluetooth App: TẮT";
-      return BleLink::isConnected() ? "Bluetooth App: ĐÃ NỐI" : "Bluetooth App: ĐANG CHỜ";
-    case 2: return g_isTempView ? "Lưu trang hiện tại" : "Lưu trang (đã lưu)";
-    case 3: return "Chọn tài liệu";
-    case 4: return String("Wi-Fi AP dự phòng: ") + (lm == LINK_AP ? "BẬT" : "TẮT");
-    case 5: return String("Cỡ chữ: ") + FontMgr::getPresetLabel((FontSizePreset)g_cfg.fontPreset);
-    case 6: {
-      const char* rotStr = (g_cfg.rotation == 0) ? "Dọc" : (g_cfg.rotation == 3 ? "Ngang 180" : "Ngang");
-      return String("Xoay màn hình: ") + rotStr;
-    }
-    case 7: return String("Giao diện: ") + getThemeColors((ThemeId)g_cfg.theme).name;
-    case 8: {
+    case 0: return "Thu âm AI";
+    case 1: return "Tài liệu";
+    case 2: return g_isTempView ? "Lưu trang" : "Đã lưu";
+    case 3: return String("Cỡ chữ: ") + FontMgr::getPresetLabel((FontSizePreset)g_cfg.fontPreset);
+    case 4: return String("Giao diện: ") + getThemeColors((ThemeId)g_cfg.theme).name;
+    case 5: {
       static const char* briLabels[4] = { "20%", "45%", "70%", "90%" };
       return String("Độ sáng: ") + briLabels[g_cfg.brightnessIdx % 4];
     }
-    case 9:  return String("Thanh trạng thái: ") + (g_cfg.showStatusBar ? "BẬT" : "TẮT");
-    case 10: return String("Cuộn ngang CT: ") + (g_panMode ? "BẬT" : (g_doc.hasWideMath ? "TẮT" : "(vừa khít)"));
-    case 11: return "Đóng Menu";
+    case 6: {
+      const char* rotStr = (g_cfg.rotation == 0) ? "Dọc" : (g_cfg.rotation == 3 ? "Ngang 180" : "Ngang");
+      return String("Xoay: ") + rotStr;
+    }
+    case 7: return String("Thanh trên: ") + (g_cfg.showStatusBar ? "Bật" : "Tắt");
+    case 8: return String("Cuộn ngang: ") + (g_panMode ? "Bật" : (g_doc.hasWideMath ? "Tắt" : "Vừa"));
+    case 9:
+      if (!BleLink::isEnabled()) return "Bluetooth: Tắt";
+      return BleLink::isConnected() ? "Bluetooth: Đã nối" : "Bluetooth: Chờ";
+    case 10: return String("Wi-Fi AP: ") + (lm == LINK_AP ? "Bật" : "Tắt");
+    case 11: return "Đóng";
     default: return "";
   }
 }
 
 static void activateMenuItem(int idx) {
   switch (idx) {
-    case 0: // Thu âm gửi App (BLE)
+    case 0: // Thu âm AI
       startRecordToPhone(false);
       return;
 
-    case 1: // Toggle Bluetooth BLE App link
-      if (BleLink::isEnabled()) {
-        BleLink::stop();
-        showToast("Đã tắt Bluetooth App");
-      } else {
-        if (WebPortal::isRunning()) WebPortal::stop();
-        BleLink::start();
-        showToast("BLE bật: M5StickS3-Reader");
-      }
-      g_screen = SCR_READER;
-      break;
-
-    case 2: // Lưu nội dung tạm từ ĐT vào Flash
-      if (g_isTempView && g_currentRaw.length() > 0) {
-        String fname = Storage::nextSavedDocName();
-        if (Storage::writeDoc(fname, g_currentRaw)) {
-          g_cfg.lastDoc = fname;
-          g_doc.docName = fname;
-          g_isTempView = false;
-          Storage::saveSettings(g_cfg);
-          g_screen = SCR_READER;
-          showToast("Đã lưu " + fname);
-        } else {
-          showToast("Lỗi lưu Flash/pin yếu!");
-        }
-      } else {
-        showToast("Trang hiện tại đã lưu rồi");
-      }
-      break;
-
-    case 3: // Chọn tài liệu
+    case 1: // Tài liệu
       g_docList = Storage::listDocs();
       g_docIdx = 0;
       for (size_t i = 0; i < g_docList.size(); i++) {
@@ -317,27 +290,42 @@ static void activateMenuItem(int idx) {
       g_screen = SCR_DOCS;
       break;
 
-    case 4: // Wi-Fi AP dự phòng (192.168.4.1)
-      if (WebPortal::getMode() == LINK_AP) {
-        WebPortal::stop();
-        showToast("Đã tắt Wi-Fi AP");
-      } else {
-        BleLink::stop();
-        if (WebPortal::startApSetup()) {
-          g_screen = SCR_LINK_INFO;
+    case 2: // Lưu trang
+      if (g_isTempView && g_currentRaw.length() > 0) {
+        String fname = Storage::nextSavedDocName();
+        if (Storage::writeDoc(fname, g_currentRaw)) {
+          g_cfg.lastDoc = fname;
+          g_doc.docName = fname;
+          g_isTempView = false;
+          Storage::saveSettings(g_cfg);
+          g_screen = SCR_READER;
+          showToast("Đã lưu: " + fname);
         } else {
-          showToast("Lỗi bật Wi-Fi AP!");
+          showToast("Lỗi lưu Flash");
         }
+      } else {
+        showToast("Đã lưu sẵn");
       }
       break;
 
-    case 5: // Cycle Font Size
+    case 3: // Cỡ chữ
       g_cfg.fontPreset = (g_cfg.fontPreset + 1) % 3;
       relayoutCurrentDoc(true);
       Storage::saveSettings(g_cfg);
       break;
 
-    case 6: // Cycle Rotation: 1 -> 0 -> 3 -> 1
+    case 4: // Giao diện
+      g_cfg.theme = (g_cfg.theme + 1) % 4;
+      Storage::saveSettings(g_cfg);
+      break;
+
+    case 5: // Độ sáng
+      g_cfg.brightnessIdx = (g_cfg.brightnessIdx + 1) % 4;
+      M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
+      Storage::saveSettings(g_cfg);
+      break;
+
+    case 6: // Xoay: 1 -> 0 -> 3 -> 1
       if (g_cfg.rotation == 1) g_cfg.rotation = 0;
       else if (g_cfg.rotation == 0) g_cfg.rotation = 3;
       else g_cfg.rotation = 1;
@@ -346,35 +334,50 @@ static void activateMenuItem(int idx) {
       Storage::saveSettings(g_cfg);
       break;
 
-    case 7: // Cycle Theme
-      g_cfg.theme = (g_cfg.theme + 1) % 4;
-      Storage::saveSettings(g_cfg);
-      break;
-
-    case 8: // Cycle Brightness
-      g_cfg.brightnessIdx = (g_cfg.brightnessIdx + 1) % 4;
-      M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
-      Storage::saveSettings(g_cfg);
-      break;
-
-    case 9: // Toggle Status Bar
+    case 7: // Thanh trên
       g_cfg.showStatusBar = !g_cfg.showStatusBar;
       relayoutCurrentDoc(true);
       Storage::saveSettings(g_cfg);
       break;
 
-    case 10: // Toggle horizontal pan mode for wide math
+    case 8: // Cuộn ngang
       if (g_doc.hasWideMath) {
         g_panMode = !g_panMode;
         if (!g_panMode) g_scrollX = 0;
         g_screen = SCR_READER;
-        showToast(g_panMode ? "Cuộn ngang: A=→ B=←" : "Cuộn dọc bình thường");
+        showToast(g_panMode ? "Cuộn ngang: Bật" : "Cuộn dọc");
       } else {
-        showToast("Tài liệu vừa khít màn hình");
+        showToast("Vừa khít màn hình");
       }
       break;
 
-    case 11: // Close Menu
+    case 9: // Bluetooth
+      if (BleLink::isEnabled()) {
+        BleLink::stop();
+        showToast("Bluetooth: Tắt");
+      } else {
+        if (WebPortal::isRunning()) WebPortal::stop();
+        BleLink::start();
+        showToast("Bluetooth: Bật");
+      }
+      g_screen = SCR_READER;
+      break;
+
+    case 10: // Wi-Fi AP
+      if (WebPortal::getMode() == LINK_AP) {
+        WebPortal::stop();
+        showToast("Wi-Fi AP: Tắt");
+      } else {
+        BleLink::stop();
+        if (WebPortal::startApSetup()) {
+          g_screen = SCR_LINK_INFO;
+        } else {
+          showToast("Lỗi Wi-Fi AP");
+        }
+      }
+      break;
+
+    case 11: // Đóng
       g_screen = SCR_READER;
       break;
   }
@@ -382,21 +385,30 @@ static void activateMenuItem(int idx) {
 }
 
 // =========================================================================
-// Rendering Overlays
+// Rendering Overlays (Mica / Liquid Glass)
 // =========================================================================
 static void renderMenu() {
   const auto& th = getThemeColors((ThemeId)g_cfg.theme);
   int w = M5.Display.width();
   int h = M5.Display.height();
 
-  g_canvas.fillSprite(th.menuBg);
+  g_canvas.fillSprite(th.bg);
   g_canvas.fillRect(0, 0, w, 18, th.statusBg);
-  g_canvas.drawFastHLine(0, 17, w, th.accent);
-  FontMgr::drawUtf8Px(g_canvas, "MENU  (B:↓  A:Chọn  Giữ B:Thoát)", 6, 13, th.accent, 10);
+  g_canvas.drawFastHLine(0, 0, w, th.glassSheen);
+  g_canvas.drawFastHLine(0, 17, w, th.rule);
+  FontMgr::drawUtf8Px(g_canvas, "MENU", 8, 13, th.accent, 10);
+  const char* hint = "A:Chọn  B:Xuống";
+  int hw = FontMgr::measureUtf8Px(hint, 10);
+  FontMgr::drawUtf8Px(g_canvas, hint, w - hw - 7, 13, th.statusFg, 10);
 
-  int rowH = 18;
-  int topY = 20;
-  int visRows = std::max(1, (h - topY - 2) / rowH);
+  int cardX = 5, cardY = 21, cardW = w - 10, cardH = h - 25;
+  g_canvas.fillRoundRect(cardX, cardY, cardW, cardH, 7, th.glassCard);
+  g_canvas.drawRoundRect(cardX, cardY, cardW, cardH, 7, th.menuBorder);
+  g_canvas.drawFastHLine(cardX + 6, cardY + 1, cardW - 12, th.glassSheen);
+
+  int rowH = 19;
+  int topY = cardY + 4;
+  int visRows = std::max(1, (cardH - 8) / rowH);
   int startIdx = 0;
   if (g_menuIdx >= visRows) startIdx = g_menuIdx - visRows + 1;
 
@@ -405,10 +417,12 @@ static void renderMenu() {
     int y = topY + i * rowH;
     bool sel = (item == g_menuIdx);
     if (sel) {
-      g_canvas.fillRoundRect(4, y, w - 8, rowH - 2, 3, th.menuSelBg);
+      g_canvas.fillRoundRect(cardX + 4, y, cardW - 8, rowH - 2, 5, th.menuSelBg);
+      g_canvas.drawRoundRect(cardX + 4, y, cardW - 8, rowH - 2, 5, th.accent);
+      g_canvas.fillRect(cardX + 5, y + 3, 2, rowH - 8, th.accent);
     }
     String lbl = getMenuLabel(item);
-    FontMgr::drawUtf8Px(g_canvas, lbl.c_str(), 10, y + 12, sel ? th.menuSelFg : th.fg, 13);
+    FontMgr::drawUtf8Px(g_canvas, lbl.c_str(), cardX + 12, y + 12, sel ? th.menuSelFg : th.fg, 13);
   }
 }
 
@@ -417,21 +431,30 @@ static void renderDocList() {
   int w = M5.Display.width();
   int h = M5.Display.height();
 
-  g_canvas.fillSprite(th.menuBg);
+  g_canvas.fillSprite(th.bg);
   g_canvas.fillRect(0, 0, w, 18, th.statusBg);
-  g_canvas.drawFastHLine(0, 17, w, th.accent);
-  char hdr[48];
-  snprintf(hdr, sizeof(hdr), "TÀI LIỆU (%d)  A:Mở B:↓ Giữ B:←", (int)g_docList.size());
-  FontMgr::drawUtf8Px(g_canvas, hdr, 6, 13, th.accent, 10);
+  g_canvas.drawFastHLine(0, 0, w, th.glassSheen);
+  g_canvas.drawFastHLine(0, 17, w, th.rule);
+  char hdr[32];
+  snprintf(hdr, sizeof(hdr), "TÀI LIỆU (%d)", (int)g_docList.size());
+  FontMgr::drawUtf8Px(g_canvas, hdr, 8, 13, th.accent, 10);
+  const char* hint = "A:Mở  B:↓";
+  int hw = FontMgr::measureUtf8Px(hint, 10);
+  FontMgr::drawUtf8Px(g_canvas, hint, w - hw - 7, 13, th.statusFg, 10);
+
+  int cardX = 5, cardY = 21, cardW = w - 10, cardH = h - 25;
+  g_canvas.fillRoundRect(cardX, cardY, cardW, cardH, 7, th.glassCard);
+  g_canvas.drawRoundRect(cardX, cardY, cardW, cardH, 7, th.menuBorder);
+  g_canvas.drawFastHLine(cardX + 6, cardY + 1, cardW - 12, th.glassSheen);
 
   if (g_docList.empty()) {
-    FontMgr::drawUtf8Px(g_canvas, "Chưa có tài liệu nào.", 10, 46, th.fg, 13);
+    FontMgr::drawUtf8Px(g_canvas, "Trống", cardX + 12, cardY + 26, th.statusFg, 13);
     return;
   }
 
   int rowH = 20;
-  int topY = 21;
-  int visRows = std::max(1, (h - topY - 2) / rowH);
+  int topY = cardY + 4;
+  int visRows = std::max(1, (cardH - 8) / rowH);
   int startIdx = 0;
   if (g_docIdx >= visRows) startIdx = g_docIdx - visRows + 1;
 
@@ -440,7 +463,9 @@ static void renderDocList() {
     int y = topY + i * rowH;
     bool sel = (idx == g_docIdx);
     if (sel) {
-      g_canvas.fillRoundRect(4, y, w - 8, rowH - 2, 3, th.menuSelBg);
+      g_canvas.fillRoundRect(cardX + 4, y, cardW - 8, rowH - 2, 5, th.menuSelBg);
+      g_canvas.drawRoundRect(cardX + 4, y, cardW - 8, rowH - 2, 5, th.accent);
+      g_canvas.fillRect(cardX + 5, y + 3, 2, rowH - 8, th.accent);
     }
     String name = g_docList[idx].name;
     if (name.endsWith(".md") || name.endsWith(".txt")) {
@@ -449,38 +474,42 @@ static void renderDocList() {
     char szBuf[16];
     snprintf(szBuf, sizeof(szBuf), "%.1fK", g_docList[idx].sizeBytes / 1024.0f);
     int szW = FontMgr::measureUtf8Px(szBuf, 10);
-    int maxNameW = w - szW - 22;
+    int maxNameW = cardW - szW - 28;
     while (name.length() > 3 && FontMgr::measureUtf8Px(name.c_str(), 13) > maxNameW) {
       name = name.substring(0, name.length() - 1);
     }
-    FontMgr::drawUtf8Px(g_canvas, name.c_str(), 9, y + 13, sel ? th.menuSelFg : th.fg, 13);
-    FontMgr::drawUtf8Px(g_canvas, szBuf, w - szW - 9, y + 13, sel ? th.menuSelFg : th.statusFg, 10);
+    FontMgr::drawUtf8Px(g_canvas, name.c_str(), cardX + 12, y + 13, sel ? th.menuSelFg : th.fg, 13);
+    FontMgr::drawUtf8Px(g_canvas, szBuf, cardX + cardW - szW - 10, y + 13, sel ? th.menuSelFg : th.statusFg, 10);
   }
 }
 
 static void renderLinkInfo() {
   const auto& th = getThemeColors((ThemeId)g_cfg.theme);
   int w = M5.Display.width();
+  int h = M5.Display.height();
 
-  g_canvas.fillSprite(th.menuBg);
+  g_canvas.fillSprite(th.bg);
   g_canvas.fillRect(0, 0, w, 18, th.statusBg);
-  g_canvas.drawFastHLine(0, 17, w, th.accent);
+  g_canvas.drawFastHLine(0, 0, w, th.glassSheen);
+  g_canvas.drawFastHLine(0, 17, w, th.rule);
 
-  int y = 35;
+  int cardX = 8, cardY = 24, cardW = w - 16, cardH = h - 32;
+  g_canvas.fillRoundRect(cardX, cardY, cardW, cardH, 8, th.glassCard);
+  g_canvas.drawRoundRect(cardX, cardY, cardW, cardH, 8, th.menuBorder);
+  g_canvas.drawFastHLine(cardX + 6, cardY + 1, cardW - 12, th.glassSheen);
+
+  int y = cardY + 19;
   if (WebPortal::getMode() == LINK_HOTSPOT) {
-    FontMgr::drawUtf8Px(g_canvas, "ĐÃ KẾT NỐI ĐIỆN THOẠI", 6, 13, th.accent, 10);
-    FontMgr::drawUtf8Px(g_canvas, "Mở trình duyệt ĐT vào:", 8, y, th.statusFg, 11); y += 18;
-    FontMgr::drawUtf8Px(g_canvas, WebPortal::mdnsUrl().c_str(), 10, y, th.bold, 13); y += 19;
-    FontMgr::drawUtf8Px(g_canvas, String("hoặc http://" + WebPortal::currentIP()).c_str(), 10, y, th.math, 13); y += 22;
-    FontMgr::drawUtf8Px(g_canvas, "Nhấn A/B để đọc • Giữ B thu âm", 8, y, th.statusFg, 10);
+    FontMgr::drawUtf8Px(g_canvas, "HOTSPOT", 8, 13, th.accent, 10);
+    FontMgr::drawUtf8Px(g_canvas, WebPortal::mdnsUrl().c_str(), cardX + 10, y, th.bold, 13); y += 18;
+    FontMgr::drawUtf8Px(g_canvas, String("http://" + WebPortal::currentIP()).c_str(), cardX + 10, y, th.math, 13); y += 22;
+    FontMgr::drawUtf8Px(g_canvas, "A/B: Đọc  •  Giữ B: Thu âm", cardX + 10, y, th.statusFg, 10);
   } else {
-    FontMgr::drawUtf8Px(g_canvas, "WI-FI AP CÀI ĐẶT ĐANG BẬT", 6, 13, th.accent, 10);
-    FontMgr::drawUtf8Px(g_canvas, "1. Kết nối Wi-Fi:", 8, y, th.statusFg, 11); y += 16;
-    FontMgr::drawUtf8Px(g_canvas, WebPortal::apSSID(), 12, y, th.bold, 13); y += 18;
-    FontMgr::drawUtf8Px(g_canvas, String("Mật khẩu: " + String(WebPortal::apPass())).c_str(), 12, y, th.math, 13); y += 19;
-    FontMgr::drawUtf8Px(g_canvas, "2. Mở trình duyệt vào:", 8, y, th.statusFg, 11); y += 16;
-    FontMgr::drawUtf8Px(g_canvas, "http://192.168.4.1", 12, y, th.accent, 13); y += 18;
-    FontMgr::drawUtf8Px(g_canvas, "Nhấn A hoặc B để quay lại đọc", 8, y, th.statusFg, 10);
+    FontMgr::drawUtf8Px(g_canvas, "WI-FI AP", 8, 13, th.accent, 10);
+    FontMgr::drawUtf8Px(g_canvas, WebPortal::apSSID(), cardX + 10, y, th.bold, 13); y += 18;
+    FontMgr::drawUtf8Px(g_canvas, String("Pass: " + String(WebPortal::apPass())).c_str(), cardX + 10, y, th.math, 13); y += 18;
+    FontMgr::drawUtf8Px(g_canvas, "http://192.168.4.1", cardX + 10, y, th.accent, 13); y += 20;
+    FontMgr::drawUtf8Px(g_canvas, "A/B: Quay lại", cardX + 10, y, th.statusFg, 10);
   }
 }
 
@@ -727,7 +756,23 @@ void init() {
       auto rem = Storage::listDocs();
       if (!rem.empty()) openDocument(rem[0].name, 0);
     }
-    showToast("Đã xoá: " + name, 1600);
+    showToast("Đã xoá: " + name, 1400);
+    sendListCb();
+  });
+  BleLink::setClearUserDocsCallback([sendListCb]() {
+    wakeScreen();
+    auto docs = Storage::listDocs();
+    for (const auto& d : docs) {
+      if (!d.name.startsWith("01_") && !d.name.startsWith("02_") && !d.name.startsWith("03_")) {
+        Storage::deleteDoc(d.name);
+      }
+    }
+    Storage::seedDefaultsIfEmpty();
+    auto rem = Storage::listDocs();
+    if (!rem.empty() && !g_isTempView && !Storage::docExists(g_cfg.lastDoc)) {
+      openDocument(rem[0].name, 0);
+    }
+    showToast("Đã dọn tệp", 1600);
     sendListCb();
   });
   SerialProto::init(openCb, [](const String& title, const String& md) {
@@ -843,7 +888,7 @@ void tick() {
       g_sleeping = true;
       g_dimmed = true;
     } else if (!g_dimmed && idle >= AUTO_DIM_MS) {
-      M5.Display.setBrightness(24);
+      M5.Display.setBrightness(34);
       g_dimmed = true;
     }
   }
@@ -868,9 +913,9 @@ void tick() {
     g_canvas.pushSprite(0, 0);
   }
 
-  if (g_sleeping) delay(80);
+  if (g_sleeping) delay(100);
   else if (animating || anyBtnEvent) delay(4);
-  else delay(25);
+  else delay(30);
 }
 
 } // namespace UIApp

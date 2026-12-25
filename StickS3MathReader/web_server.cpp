@@ -51,27 +51,34 @@ static void drawConnectUi(M5Canvas& cv, const ThemeColors& th,
                           const char* hint, int pct) {
   int w = cv.width();
   int h = cv.height();
-  cv.fillSprite(th.menuBg);
+  cv.fillSprite(th.bg);
   cv.fillRect(0, 0, w, 18, th.statusBg);
-  cv.drawFastHLine(0, 17, w, th.accent);
-  FontMgr::drawUtf8Px(cv, header, 6, 13, th.accent, 10);
+  cv.drawFastHLine(0, 0, w, th.glassSheen);
+  cv.drawFastHLine(0, 17, w, th.rule);
+  FontMgr::drawUtf8Px(cv, header, 8, 13, th.accent, 10);
 
-  int cy = h / 2 - 12;
+  int cardX = 8, cardY = 24, cardW = w - 16, cardH = h - 42;
+  cv.fillRoundRect(cardX, cardY, cardW, cardH, 8, th.glassCard);
+  cv.drawRoundRect(cardX, cardY, cardW, cardH, 8, th.menuBorder);
+  cv.drawFastHLine(cardX + 6, cardY + 1, cardW - 12, th.glassSheen);
+
+  int cy = cardY + cardH / 2 - (pct >= 0 ? 10 : 4);
   int w1 = FontMgr::measureUtf8Px(line1, 13);
-  FontMgr::drawUtf8Px(cv, line1, std::max<int>(6, (w - w1) / 2), cy, th.bold, 13);
+  FontMgr::drawUtf8Px(cv, line1, std::max<int>(cardX + 6, (w - w1) / 2), cy, th.bold, 13);
   if (line2 && line2[0]) {
     int w2 = FontMgr::measureUtf8Px(line2, 11);
-    FontMgr::drawUtf8Px(cv, line2, std::max<int>(6, (w - w2) / 2), cy + 18, th.math, 11);
+    FontMgr::drawUtf8Px(cv, line2, std::max<int>(cardX + 6, (w - w2) / 2), cy + 16, th.math, 11);
   }
   if (pct >= 0) {
-    int bx = 18, bw = w - 36, by = cy + 28;
-    cv.fillRoundRect(bx, by, bw, 8, 3, th.scrollTrack);
+    int bx = cardX + 12, bw = cardW - 24, by = cardY + cardH - 16;
+    cv.fillRoundRect(bx, by, bw, 7, 3, th.scrollTrack);
+    cv.drawRoundRect(bx, by, bw, 7, 3, th.menuBorder);
     int fw = (bw * std::clamp<int>(pct, 0, 100)) / 100;
-    if (fw > 2) cv.fillRoundRect(bx, by, fw, 8, 3, th.accent);
+    if (fw > 2) cv.fillRoundRect(bx, by, fw, 7, 3, th.accent);
   }
   if (hint && hint[0]) {
     int wh = FontMgr::measureUtf8Px(hint, 10);
-    FontMgr::drawUtf8Px(cv, hint, std::max<int>(4, (w - wh) / 2), h - 6, th.statusFg, 10);
+    FontMgr::drawUtf8Px(cv, hint, std::max<int>(4, (w - wh) / 2), h - 5, th.statusFg, 10);
   }
   cv.pushSprite(0, 0);
 }
@@ -83,127 +90,119 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>M5StickS3 Phone Brain</title>
 <style>
-  :root{--bg:#0b1120;--card:#162033;--fg:#f1f5f9;--muted:#94a3b8;--acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--bd:#2a3a55}
+  :root{--bg:#060a13;--card:rgba(19,30,49,.78);--fg:#f2f6fc;--muted:#8fa3be;--acc:#5cc8ff;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--bd:rgba(255,255,255,.14)}
   *{box-sizing:border-box}
-  body{margin:0;padding:12px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);max-width:760px;margin:auto}
-  h1{font-size:1.2rem;margin:0 0 4px;color:var(--acc)}
-  h2{font-size:.98rem;margin:0 0 6px;color:var(--fg)}
-  .sub{font-size:.8rem;color:var(--muted);margin-bottom:8px;line-height:1.4}
-  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
+  body{margin:0;padding:14px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(155deg,#060a13 0%,#0d1628 50%,#09101e 100%) fixed;color:var(--fg);max-width:760px;margin:auto}
+  h1{font-size:1.15rem;margin:0 0 2px;color:var(--acc);letter-spacing:-.01em}
+  h2{font-size:.95rem;margin:0 0 6px;color:var(--fg)}
+  .sub{font-size:.78rem;color:var(--muted);margin-bottom:8px;line-height:1.4}
+  .card{background:var(--card);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--bd);border-radius:16px;padding:14px;margin-bottom:12px}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .badge{font-size:.74rem;padding:3px 8px;border-radius:999px;background:#0f172a;border:1px solid var(--bd);color:var(--ok)}
-  .meter{height:7px;background:#0f172a;border-radius:4px;overflow:hidden;margin-top:6px}
+  .badge{font-size:.72rem;padding:4px 9px;border-radius:999px;background:rgba(15,23,42,.7);border:1px solid var(--bd);color:var(--ok)}
+  .meter{height:6px;background:rgba(255,255,255,.08);border-radius:99px;overflow:hidden;margin-top:6px}
   .meter>div{height:100%;background:var(--acc);width:0%;transition:width .2s}
-  input[type=text],input[type=password],textarea{width:100%;background:#0b1120;color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:9px 10px;font-size:.92rem;font-family:inherit}
-  textarea{min-height:110px;font-family:ui-monospace,Consolas,monospace;font-size:.86rem;line-height:1.45;resize:vertical}
-  button,.btn{background:var(--acc);color:#062030;border:none;border-radius:8px;padding:9px 12px;font-weight:700;font-size:.85rem;cursor:pointer}
-  button.sec{background:#2a3a55;color:var(--fg);font-weight:600}
+  input[type=text],input[type=password],textarea{width:100%;background:rgba(8,13,22,.8);color:var(--fg);border:1px solid var(--bd);border-radius:10px;padding:9px 11px;font-size:.9rem;font-family:inherit}
+  textarea{min-height:110px;font-family:ui-monospace,Consolas,monospace;font-size:.85rem;line-height:1.45;resize:vertical}
+  button,.btn{background:var(--acc);color:#041c2c;border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:8px 12px;font-weight:600;font-size:.84rem;cursor:pointer}
+  button.sec{background:rgba(255,255,255,.08);color:var(--fg);font-weight:500}
   button.ok{background:var(--ok);color:#042410}
   button.warn{background:var(--warn);color:#2b1800}
   button.del{background:var(--err);color:#fff}
-  button.sm{padding:5px 8px;font-size:.76rem;background:#0b1120;color:#fde68a;border:1px solid #3f506c;font-weight:500}
+  button.sm{padding:5px 8px;font-size:.75rem;background:rgba(8,13,22,.7);color:#fde68a;border:1px solid var(--bd);font-weight:500}
   audio{width:100%;height:34px;margin-top:8px}
   .docs{display:flex;flex-direction:column;gap:6px;margin-top:8px}
-  .doc-item{display:flex;justify-content:space-between;align-items:center;gap:6px;background:#0b1120;border:1px solid var(--bd);padding:7px 9px;border-radius:8px}
-  .doc-name{font-size:.88rem;word-break:break-all;flex:1}
-  .doc-sz{font-size:.74rem;color:var(--muted);white-space:nowrap}
-  .msg{font-size:.82rem;margin-top:6px;min-height:1.1em;color:var(--muted)}
+  .doc-item{display:flex;justify-content:space-between;align-items:center;gap:6px;background:rgba(8,13,22,.7);border:1px solid var(--bd);padding:8px 10px;border-radius:10px}
+  .doc-name{font-size:.86rem;word-break:break-all;flex:1}
+  .doc-sz{font-size:.73rem;color:var(--muted);white-space:nowrap}
+  .msg{font-size:.8rem;margin-top:6px;min-height:1.1em;color:var(--muted)}
 </style>
 </head>
 <body>
-<div class="row" style="justify-content:space-between;margin-bottom:6px">
+<div class="row" style="justify-content:space-between;margin-bottom:10px">
   <div>
-    <h1>M5StickS3 Phone Brain</h1>
-    <div class="sub" style="margin:0">StickS3 = Mic + Màn hình sắc nét • Điện thoại = Bộ xử lý (0 API Key)</div>
+    <h1>StickS3 Portal</h1>
+    <div class="sub" style="margin:0">Cổng Wi-Fi dự phòng</div>
   </div>
-  <span id="connBadge" class="badge">Đang kết nối...</span>
+  <span id="connBadge" class="badge">Đang nối...</span>
 </div>
 
-<!-- PANEL 1: VOICE & PHONE BRAIN -->
 <div class="card">
   <div class="row" style="justify-content:space-between;margin-bottom:8px">
-    <h2 style="margin:0">1. Mic StickS3 → Xử lý trên Điện thoại</h2>
-    <label style="font-size:.78rem;color:var(--muted);display:flex;align-items:center;gap:5px">
-      <input id="autoWhisper" type="checkbox"> Tự dịch giọng nói (Whisper)
+    <h2 style="margin:0">Giọng nói &amp; Tra nhanh</h2>
+    <label style="font-size:.76rem;color:var(--muted);display:flex;align-items:center;gap:5px">
+      <input id="autoWhisper" type="checkbox"> Tự dịch Whisper
     </label>
   </div>
   <div class="row">
-    <button class="ok" style="flex:1;min-width:170px" onclick="triggerMic()">🎙 Thu âm từ Mic StickS3</button>
-    <button class="sec" onclick="checkVoiceNow()">↻ Tải clip mới</button>
+    <button class="ok" style="flex:1;min-width:150px" onclick="triggerMic()">Thu âm S3</button>
+    <button class="sec" onclick="checkVoiceNow()">Tải clip</button>
   </div>
-  <div id="voiceInfo" class="msg">Chờ thu âm từ StickS3 (hoặc bấm nút Thu âm ở trên)...</div>
+  <div id="voiceInfo" class="msg">Chờ thu âm...</div>
   <audio id="player" controls style="display:none"></audio>
   <div id="whisperBox" style="display:none;margin-top:6px">
     <div id="whisperTxt" class="sub" style="margin:0">Đang tải Whisper...</div>
     <div class="meter"><div id="whisperBar"></div></div>
   </div>
-
   <div class="row" style="margin-top:10px">
-    <input id="queryBox" type="text" placeholder="Câu hỏi (tự điền từ giọng nói hoặc gõ trực tiếp)" style="flex:1;min-width:180px">
+    <input id="queryBox" type="text" placeholder="Câu hỏi..." style="flex:1;min-width:180px">
   </div>
   <div class="row" style="margin-top:7px">
-    <button onclick="searchWikiAndPush()">🔍 Tra Wikipedia &amp; In lên S3</button>
-    <button class="warn" onclick="copyAndOpenGemini()">📋 Copy &amp; Mở Gemini Web</button>
+    <button onclick="searchWikiAndPush()">Wiki</button>
+    <button class="warn" onclick="copyAndOpenGemini()">Gemini Web</button>
   </div>
   <div id="brainStatus" class="msg"></div>
-
   <hr style="border:none;border-top:1px solid var(--bd);margin:12px 0">
-  <h2>In nhanh kết quả lên màn hình StickS3</h2>
-  <div class="sub">Dán câu trả lời từ Gemini / ChatGPT / web — tự chuẩn hóa dấu tiếng Việt &amp; công thức LaTeX (`\[...\]` → `$$...$$`).</div>
-  <input id="pushTitle" type="text" placeholder="Tiêu đề ngắn (tuỳ chọn)" style="margin-bottom:6px">
-  <textarea id="pushText" placeholder="Dán câu trả lời hoặc công thức toán (ví dụ: $$\frac{-b \pm \sqrt{b^2-4ac}}{2a}$$)"></textarea>
+  <h2>Gửi nhanh</h2>
+  <input id="pushTitle" type="text" placeholder="Tiêu đề" style="margin-bottom:6px">
+  <textarea id="pushText" placeholder="Văn bản hoặc LaTeX..."></textarea>
   <div class="row" style="margin-top:8px;justify-content:space-between">
-    <label style="font-size:.82rem;display:flex;align-items:center;gap:5px">
-      <input id="pushSave" type="checkbox"> Lưu luôn vào Flash (LittleFS)
+    <label style="font-size:.8rem;display:flex;align-items:center;gap:5px">
+      <input id="pushSave" type="checkbox"> Lưu Flash
     </label>
-    <button class="ok" onclick="pushDisplay()">▶ In lên StickS3 ngay</button>
+    <button class="ok" onclick="pushDisplay()">Gửi S3</button>
   </div>
   <div id="pushStatus" class="msg"></div>
 </div>
 
-<!-- PANEL 2: HOTSPOT SETTINGS -->
 <div class="card">
-  <h2>2. Kết nối Hotspot Điện thoại</h2>
-  <div class="sub">Nhập tên &amp; mật khẩu Hotspot 2.4GHz của điện thoại để lần sau StickS3 tự vào mạng của bạn (địa chỉ: <strong>http://sticks3.local</strong>).</div>
+  <h2>Hotspot</h2>
   <div class="row" style="margin-bottom:7px">
-    <input id="staSsid" type="text" placeholder="Tên Wi-Fi Hotspot điện thoại" style="flex:1;min-width:150px">
-    <input id="staPass" type="password" placeholder="Mật khẩu (trống = giữ cũ)" style="flex:1;min-width:150px">
-    <button class="ok" onclick="saveSta()">Lưu Wi-Fi</button>
+    <input id="staSsid" type="text" placeholder="Tên Wi-Fi" style="flex:1;min-width:140px">
+    <input id="staPass" type="password" placeholder="Mật khẩu" style="flex:1;min-width:140px">
+    <button class="ok" onclick="saveSta()">Lưu</button>
   </div>
   <div id="staStatus" class="msg"></div>
 </div>
 
-<!-- PANEL 3: DOCUMENTS -->
 <div class="card">
   <div class="row" style="justify-content:space-between">
-    <h2 style="margin:0">3. Tài liệu lưu trên máy</h2>
-    <span id="flashInfo" class="sub" style="margin:0">Đang tải...</span>
+    <h2 style="margin:0">Tài liệu</h2>
+    <span id="flashInfo" class="sub" style="margin:0">...</span>
   </div>
   <div class="meter"><div id="flashBar"></div></div>
   <div id="docList" class="docs"></div>
-
   <hr style="border:none;border-top:1px solid var(--bd);margin:12px 0">
   <div class="row" style="margin-bottom:7px">
-    <input id="docName" type="text" placeholder="Tên file (vd: bai_van.md)" style="flex:1;min-width:160px">
-    <label class="btn sec" style="display:inline-block">Tải .txt/.md<input id="filePick" type="file" accept=".md,.txt,text/plain,text/markdown" style="display:none"></label>
+    <input id="docName" type="text" placeholder="Tên tệp (vd: note.md)" style="flex:1;min-width:150px">
+    <label class="btn sec" style="display:inline-block">Mở tệp<input id="filePick" type="file" accept=".md,.txt,text/plain,text/markdown" style="display:none"></label>
     <button class="sec" onclick="newDoc()">Mới</button>
   </div>
   <div class="row" style="margin-bottom:7px;gap:5px">
     <button class="sm" onclick="ins('\\frac{a}{b}')">Phân số</button>
-    <button class="sm" onclick="ins('\\sqrt{x}')">Căn √</button>
-    <button class="sm" onclick="ins('\\sqrt[n]{x}')">Căn bậc n</button>
-    <button class="sm" onclick="ins('x^{2}')">Số mũ</button>
+    <button class="sm" onclick="ins('\\sqrt{x}')">Căn</button>
+    <button class="sm" onclick="ins('\\sqrt[n]{x}')">Căn n</button>
+    <button class="sm" onclick="ins('x^{2}')">Mũ</button>
     <button class="sm" onclick="ins('x_{i}')">Chỉ số</button>
-    <button class="sm" onclick="ins('\\sum_{k=1}^{n} ')">Tổng Σ</button>
-    <button class="sm" onclick="ins('\\int_{a}^{b} f(x)\\,dx')">Tích phân ∫</button>
+    <button class="sm" onclick="ins('\\sum_{k=1}^{n} ')">Tổng</button>
+    <button class="sm" onclick="ins('\\int_{a}^{b} f(x)\\,dx')">Tích phân</button>
     <button class="sm" onclick="ins('\\lim_{x \\to 0} ')">Giới hạn</button>
     <button class="sm" onclick="ins('\\begin{cases} x+y=1 \\\\ x-y=0 \\end{cases}')">Hệ PT</button>
     <button class="sm" onclick="ins('$$ ... $$')">Khối $$</button>
   </div>
-  <textarea id="editor" style="min-height:170px" placeholder="Soạn bài văn tiếng Việt & công thức LaTeX..."></textarea>
+  <textarea id="editor" style="min-height:170px" placeholder="Nội dung..."></textarea>
   <div class="row" style="margin-top:8px">
     <button onclick="saveDoc(false)">Lưu</button>
-    <button class="ok" onclick="saveDoc(true)">Lưu &amp; Mở trên StickS3</button>
+    <button class="ok" onclick="saveDoc(true)">Lưu &amp; Mở</button>
   </div>
   <div id="status" class="msg"></div>
 </div>

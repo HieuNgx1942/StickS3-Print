@@ -36,43 +36,53 @@ static void drawRecUi(M5Canvas& cv, const ThemeColors& th,
                       const char* hint, int barPct = -1, bool recDot = false) {
   int w = cv.width();
   int h = cv.height();
-  cv.fillSprite(th.menuBg);
-  cv.fillRect(0, 0, w, 18, th.statusBg);
-  cv.drawFastHLine(0, 17, w, th.accent);
+  cv.fillSprite(th.bg);
 
-  int hx = 6;
+  // Frosted Liquid Glass header strip
+  cv.fillRect(0, 0, w, 18, th.statusBg);
+  cv.drawFastHLine(0, 0, w, th.glassSheen);
+  cv.drawFastHLine(0, 17, w, th.rule);
+
+  int hx = 8;
   if (recDot) {
-    cv.fillCircle(10, 9, 4, 0xEF4444);
-    hx = 19;
+    cv.fillCircle(10, 9, 3, 0xEF4444);
+    hx = 18;
   }
   FontMgr::drawUtf8Px(cv, header, hx, 13, th.accent, 10);
 
-  int cy = h / 2 - 12;
+  // Centered glass card
+  int cardX = 8, cardY = 24, cardW = w - 16, cardH = h - 42;
+  cv.fillRoundRect(cardX, cardY, cardW, cardH, 8, th.glassCard);
+  cv.drawRoundRect(cardX, cardY, cardW, cardH, 8, th.menuBorder);
+  cv.drawFastHLine(cardX + 6, cardY + 1, cardW - 12, th.glassSheen);
+
+  int cy = cardY + cardH / 2 - (barPct >= 0 ? 10 : 4);
   if (line1 && line1[0]) {
     int tw = FontMgr::measureUtf8Px(line1, 13);
-    FontMgr::drawUtf8Px(cv, line1, std::max<int>(6, (w - tw) / 2), cy, th.bold, 13);
+    FontMgr::drawUtf8Px(cv, line1, std::max<int>(cardX + 6, (w - tw) / 2), cy, th.bold, 13);
   }
   if (line2 && line2[0]) {
     int tw = FontMgr::measureUtf8Px(line2, 11);
-    FontMgr::drawUtf8Px(cv, line2, std::max<int>(6, (w - tw) / 2), cy + 18, th.math, 11);
+    FontMgr::drawUtf8Px(cv, line2, std::max<int>(cardX + 6, (w - tw) / 2), cy + 16, th.math, 11);
   }
 
   if (barPct >= 0) {
-    int bx = 18;
-    int bw = w - 36;
-    int by = cy + 28;
+    int bx = cardX + 12;
+    int bw = cardW - 24;
+    int by = cardY + cardH - 16;
     int pct = std::clamp<int>(barPct, 0, 100);
-    cv.fillRoundRect(bx, by, bw, 8, 3, th.scrollTrack);
+    cv.fillRoundRect(bx, by, bw, 7, 3, th.scrollTrack);
+    cv.drawRoundRect(bx, by, bw, 7, 3, th.menuBorder);
     int fillW = (bw * pct) / 100;
     if (fillW > 2) {
-      uint32_t col = recDot ? (pct > 75 ? 0xEF4444 : 0x22C55E) : th.accent;
-      cv.fillRoundRect(bx, by, fillW, 8, 3, col);
+      uint32_t col = recDot ? (pct > 78 ? 0xEF4444 : 0x22C55E) : th.accent;
+      cv.fillRoundRect(bx, by, fillW, 7, 3, col);
     }
   }
 
   if (hint && hint[0]) {
     int tw = FontMgr::measureUtf8Px(hint, 10);
-    FontMgr::drawUtf8Px(cv, hint, std::max<int>(4, (w - tw) / 2), h - 6, th.statusFg, 10);
+    FontMgr::drawUtf8Px(cv, hint, std::max<int>(4, (w - tw) / 2), h - 5, th.statusFg, 10);
   }
   cv.pushSprite(0, 0);
 }
@@ -118,7 +128,7 @@ bool recordClip(M5Canvas& canvas, const ThemeColors& theme) {
     return false;
   }
 
-  drawRecUi(canvas, theme, "MIC STICKS3", "Đang bật micro...", "Vui lòng đợi ~0.6s", "B: Hủy", -1, false);
+  drawRecUi(canvas, theme, "THU ÂM", "Đang bật micro...", "Chờ 0.6 giây", "B: Huỷ", -1, false);
   if (!M5.Mic.begin()) {
     free(pcm);
     drawRecUi(canvas, theme, "LỖI MICRO", "Không bật được ES8311", nullptr, "Đóng...", -1, false);
@@ -171,7 +181,7 @@ bool recordClip(M5Canvas& canvas, const ThemeColors& theme) {
     float rms = sqrtf((float)sumSq / (float)CHUNK_SAMPLES);
     int pct = std::clamp<int>((int)(rms * 100.0f / 6000.0f), 0, 100);
     formatElapsed(timeBuf, sizeof(timeBuf), totalSamples);
-    drawRecUi(canvas, theme, "ĐANG THU ÂM (MIC)", timeBuf, nullptr, "A: Gửi ĐT  |  B: Hủy", pct, true);
+    drawRecUi(canvas, theme, "THU ÂM", timeBuf, nullptr, "A: Gửi  |  B: Huỷ", pct, true);
   }
 
   // Always power down ES8311 analog circuitry right after capture!
@@ -239,7 +249,7 @@ bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
   g_recording = true;
 
   static int16_t chunk[CHUNK_SAMPLES];
-  drawRecUi(canvas, theme, "MIC AI (BLE)", "Đang bật micro...", "Vui lòng đợi ~0.5s", "B: Hủy", -1, false);
+  drawRecUi(canvas, theme, "THU ÂM AI", "Đang bật micro...", "Chờ 0.5 giây", "B: Huỷ", -1, false);
   if (!M5.Mic.begin()) {
     drawRecUi(canvas, theme, "LỖI MICRO", "Không bật được ES8311", nullptr, "Đóng...", -1, false);
     delay(900);
@@ -297,7 +307,7 @@ bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
     float rms = sqrtf((float)sumSq / (float)CHUNK_SAMPLES);
     int pct = std::clamp<int>((int)(rms * 100.0f / 5500.0f), 0, 100);
     formatElapsed(timeBuf, sizeof(timeBuf), totalSamples);
-    drawRecUi(canvas, theme, "ĐANG THU ÂM (AI)", timeBuf, nullptr, "A: Hỏi AI ngay  |  B: Hủy", pct, true);
+    drawRecUi(canvas, theme, "THU ÂM AI", timeBuf, nullptr, "A: Gửi  |  B: Huỷ", pct, true);
   }
 
   // Always power down ES8311 analog circuitry right after capture!
@@ -319,7 +329,7 @@ bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
   g_clipId++;
   g_recording = false;
 
-  drawRecUi(canvas, theme, "ĐÃ GỬI GIỌNG NÓI", "Đang chờ AI trả lời...", nullptr, "Kết quả sẽ tự hiện", -1, false);
+  drawRecUi(canvas, theme, "ĐÃ GỬI", "Đang xử lý AI...", nullptr, "Kết quả sẽ tự hiện", -1, false);
   return true;
 }
 

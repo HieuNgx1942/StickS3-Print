@@ -38,12 +38,12 @@ public class LocalSttEngine {
     public static void warmUpAsync(Context ctx) {
         final Context appCtx = ctx.getApplicationContext();
         synchronized (LOCK) {
-            if (sRecognizer != null || sWarming || sInitError != null) return;
+            if (sRecognizer != null || sWarming) return;
             sWarming = true;
         }
         new Thread(() -> {
             try {
-                ensureInit(appCtx);
+                ensureInit(appCtx, false);
             } catch (Throwable ignored) {
             } finally {
                 synchronized (LOCK) {
@@ -53,12 +53,13 @@ public class LocalSttEngine {
         }, "StickS3-STT-Warmup").start();
     }
 
-    private static OfflineRecognizer ensureInit(Context ctx) {
+    private static OfflineRecognizer ensureInit(Context ctx, boolean allowRetry) {
         synchronized (LOCK) {
             if (sRecognizer != null) return sRecognizer;
-            if (sInitError != null) {
+            if (sInitError != null && !allowRetry) {
                 throw new IllegalStateException(sInitError);
             }
+            sInitError = null;
             try {
                 int threads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
@@ -105,10 +106,23 @@ public class LocalSttEngine {
         new Thread(() -> {
             OfflineStream stream = null;
             try {
-                OfflineRecognizer rec = ensureInit(appCtx);
+                OfflineRecognizer rec = ensureInit(appCtx, true);
                 float[] samples = new float[pcm.length];
+                int peak = 0;
                 for (int i = 0; i < pcm.length; i++) {
-                    samples[i] = pcm[i] / 32768.0f;
+                    int a = Math.abs((int) pcm[i]);
+                    if (a > peak) peak = a;
+                }
+                // Gentle peak normalization toward ~0.75 full-scale (max 8x) for quiet speech
+                float normGain = 1.0f;
+                if (peak > 80 && peak < 24000) {
+                    normGain = Math.min(8.0f, 24576.0f / (float) peak);
+                }
+                for (int i = 0; i < pcm.length; i++) {
+                    float v = (pcm[i] / 32768.0f) * normGain;
+                    if (v > 1.0f) v = 1.0f;
+                    else if (v < -1.0f) v = -1.0f;
+                    samples[i] = v;
                 }
                 int sr = sampleRate > 0 ? sampleRate : 16000;
                 synchronized (LOCK) {

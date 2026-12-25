@@ -7,7 +7,7 @@ namespace DocLayout {
 
 static constexpr int PAD_LEFT   = 6;
 static constexpr int PAD_RIGHT  = 8; // leaves 2px gap + 2px scrollbar
-static constexpr int STATUS_H   = 15;
+static constexpr int STATUS_H   = 16;
 static constexpr int LINE_GAP   = 3;
 static constexpr int PARA_GAP   = 6;
 static constexpr int MATH_GAP   = 6;
@@ -633,41 +633,67 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
   }
 
   if (showStatusBar) {
+    // Mica frosted glass top bar with 1px specular sheen & bottom hairline
     canvas.fillRect(0, 0, doc.viewportW, STATUS_H, theme.statusBg);
+    canvas.drawFastHLine(0, 0, doc.viewportW, theme.glassSheen);
     canvas.drawFastHLine(0, STATUS_H - 1, doc.viewportW, theme.rule);
+
+    int titleX = 5;
+    if (wifiActive) {
+      canvas.fillCircle(7, STATUS_H / 2, 2, 0x22C55E);
+      titleX = 13;
+    } else if (panModeActive) {
+      canvas.fillCircle(7, STATUS_H / 2, 2, theme.accent);
+      titleX = 13;
+    }
+
+    // Vector battery capsule on far right
+    int batPct = std::clamp<int>(batteryPct, 0, 100);
+    int batW = 16, batH = 8;
+    int batX = doc.viewportW - batW - 6;
+    int batY = (STATUS_H - batH) / 2;
+    canvas.drawRoundRect(batX, batY, batW, batH, 2, theme.statusFg);
+    canvas.fillRect(batX + batW, batY + 2, 2, batH - 4, theme.statusFg);
+    uint32_t batCol = isCharging ? 0x38BDF8 : (batPct > 35 ? 0x22C55E : (batPct > 15 ? 0xF59E0B : 0xEF4444));
+    int innerW = ((batW - 4) * batPct + 50) / 100;
+    if (innerW > 0) {
+      canvas.fillRect(batX + 2, batY + 2, std::min<int>(batW - 4, innerW), batH - 4, batCol);
+    }
+
+    int pct = (mScrollY > 0) ? (int)((int64_t)scrollY * 100 / mScrollY) : 100;
+    if (pct > 100) pct = 100;
+    char midBuf[20];
+    if (panModeActive) {
+      snprintf(midBuf, sizeof(midBuf), "X %d%%", pct);
+    } else {
+      snprintf(midBuf, sizeof(midBuf), "%d%%", pct);
+    }
+    int mw = FontMgr::measureUtf8Px(midBuf, 10);
+    int midX = batX - mw - 5;
+    uint32_t midCol = panModeActive ? theme.accent : theme.statusFg;
+    FontMgr::drawUtf8Px(canvas, midBuf, midX, 11, midCol, 10);
 
     String title = doc.docName;
     if (title.endsWith(".md") || title.endsWith(".txt")) {
       title = title.substring(0, title.lastIndexOf('.'));
     }
-    int maxTitleW = doc.viewportW - 86;
+    int maxTitleW = std::max<int>(24, midX - titleX - 6);
     while (title.length() > 3 && FontMgr::measureUtf8Px(title.c_str(), 10) > maxTitleW) {
       title = title.substring(0, title.length() - 1);
     }
-    FontMgr::drawUtf8Px(canvas, title.c_str(), 5, 11, theme.statusFg, 10);
-
-    int pct = (mScrollY > 0) ? (int)((int64_t)scrollY * 100 / mScrollY) : 100;
-    if (pct > 100) pct = 100;
-    char rightBuf[32];
-    if (panModeActive) {
-      snprintf(rightBuf, sizeof(rightBuf), "◄► %d%%", pct);
-    } else if (wifiActive) {
-      snprintf(rightBuf, sizeof(rightBuf), "W %d%% %d%%%s", pct, batteryPct, isCharging ? "+" : "");
-    } else {
-      snprintf(rightBuf, sizeof(rightBuf), "%d%% %d%%%s", pct, batteryPct, isCharging ? "+" : "");
-    }
-    int rw = FontMgr::measureUtf8Px(rightBuf, 10);
-    uint32_t rightCol = (wifiActive || panModeActive) ? theme.accent : theme.statusFg;
-    FontMgr::drawUtf8Px(canvas, rightBuf, doc.viewportW - rw - 4, 11, rightCol, 10);
+    FontMgr::drawUtf8Px(canvas, title.c_str(), titleX, 11, theme.statusFg, 10);
   }
 
   if (toastMsg && toastMsg[0]) {
-    int tw = FontMgr::measureUtf8Px(toastMsg, 11) + 12;
+    int tw = std::min<int>(doc.viewportW - 10, FontMgr::measureUtf8Px(toastMsg, 11) + 16);
     int tx = (doc.viewportW - tw) / 2;
-    int ty = doc.viewportH - 22;
-    canvas.fillRoundRect(tx, ty, tw, 17, 4, theme.menuBg);
-    canvas.drawRoundRect(tx, ty, tw, 17, 4, theme.accent);
-    FontMgr::drawUtf8Px(canvas, toastMsg, tx + 6, ty + 12, theme.accent, 11);
+    int ty = doc.viewportH - 24;
+    canvas.fillRoundRect(tx, ty, tw, 19, 6, theme.glassCard);
+    canvas.drawRoundRect(tx, ty, tw, 19, 6, theme.accent);
+    canvas.drawFastHLine(tx + 5, ty + 1, std::max<int>(1, tw - 10), theme.glassSheen);
+    int msgW = FontMgr::measureUtf8Px(toastMsg, 11);
+    int textX = tx + std::max<int>(6, (tw - msgW) / 2);
+    FontMgr::drawUtf8Px(canvas, toastMsg, textX, ty + 13, theme.bold, 11);
   }
 }
 

@@ -20,7 +20,9 @@ void setFixCallback(FixCallback cb);
 void setOpenDocCallback(DocNameCallback cb);
 void setDeleteDocCallback(DocNameCallback cb);
 void setListDocsCallback(ListDocsCallback cb);
+void setClearUserDocsCallback(ListDocsCallback cb);
 void sendDocList(const String& payload);
+void notifyBattery(int batteryPct, bool isCharging);
 
 bool start();
 void stop();

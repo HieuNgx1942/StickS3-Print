@@ -3,42 +3,49 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StickS3 Math Reader — OTA 24/7</title>
+  <title>StickS3 OTA</title>
   <style>
     :root {
-      --bg: #0b1120;
-      --card: #162033;
-      --border: #2a3a55;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --acc: #38bdf8;
+      --bg1: #060a13;
+      --bg2: #0d1628;
+      --bg3: #09101e;
+      --card: rgba(19, 30, 49, 0.78);
+      --sub: rgba(8, 13, 22, 0.8);
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f2f6fc;
+      --muted: #8fa3be;
+      --acc: #5cc8ff;
       --ok: #22c55e;
-      --warn: #f59e0b;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 24px 16px 48px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
+      padding: 28px 16px 56px;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(640px 420px at 14% 8%, rgba(56, 189, 248, 0.16), transparent 65%),
+        radial-gradient(600px 420px at 88% 90%, rgba(99, 102, 241, 0.12), transparent 65%),
+        linear-gradient(155deg, var(--bg1), var(--bg2) 52%, var(--bg3)) fixed;
       color: var(--text);
       line-height: 1.55;
     }
     .wrap { max-width: 720px; margin: 0 auto; }
-    h1 { color: var(--acc); margin: 0 0 6px; font-size: 24px; }
-    h2 { color: var(--text); margin: 0 0 10px; font-size: 16px; }
+    h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -0.02em; color: var(--text); }
+    h2 { margin: 0 0 10px; font-size: 15px; color: var(--acc); }
     .sub { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
     .card {
       background: var(--card);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px 18px;
+      border-radius: 16px;
+      padding: 18px 20px;
       margin-bottom: 14px;
     }
     .url-box {
-      background: #080d18;
+      background: var(--sub);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 10px 12px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       color: var(--ok);
@@ -48,63 +55,64 @@
     .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     a.btn {
       display: inline-block;
-      padding: 10px 14px;
-      border-radius: 8px;
+      padding: 9px 14px;
+      border-radius: 10px;
       text-decoration: none;
       font-weight: 600;
-      font-size: 14px;
+      font-size: 13.5px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
     }
     a.btn-ok { background: var(--ok); color: #042410; }
-    a.btn-acc { background: var(--acc); color: #062030; }
-    a.btn-ghost { background: #0f172a; color: var(--text); border: 1px solid var(--border); font-size: 13px; padding: 7px 11px; }
-    ol { margin: 8px 0 0; padding-left: 20px; color: var(--text); font-size: 14px; }
-    li { margin-bottom: 6px; }
-    .meta { color: var(--muted); font-size: 12px; margin-top: 10px; }
-    code {
-      background: #0f172a;
-      padding: 1px 5px;
-      border-radius: 4px;
-      font-size: 12.5px;
-      color: var(--acc);
-    }
+    a.btn-acc { background: var(--acc); color: #041c2c; }
+    a.btn-ghost { background: rgba(255, 255, 255, 0.06); color: var(--text); font-size: 13px; padding: 7px 12px; }
+    ol { margin: 6px 0 0; padding-left: 20px; font-size: 13.5px; }
+    li { margin-bottom: 5px; }
+    .meta { color: var(--muted); font-size: 12.5px; margin-top: 10px; }
+    code { background: rgba(255, 255, 255, 0.08); padding: 1px 5px; border-radius: 5px; font-size: 12px; color: var(--acc); }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>StickS3 Math Reader — Cổng OTA 24/7</h1>
-    <p class="sub">Phát hành vĩnh viễn trên GitHub Pages &amp; GitHub Releases (không cần bật máy tính).</p>
+    <h1>StickS3 OTA</h1>
+    <p class="sub" id="liveMeta">Cổng cập nhật tĩnh 24/7 trên GitHub Pages &amp; Releases.</p>
 
     <div class="card">
-      <h2>1. URL OTA cố định (dán vào tab Cài đặt trên app)</h2>
+      <h2>URL OTA cố định</h2>
       <div class="url-box">https://hieungx1942.github.io/StickS3-Print</div>
       <div class="btn-row">
-        <a class="btn btn-ok" href="https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk">Tải StickS3Companion.apk (v2.6)</a>
-        <a class="btn btn-acc" href="manifest.json">Xem manifest.json</a>
-        <a class="btn btn-ghost" href="https://github.com/HieuNgx1942/StickS3-Print">Repo GitHub</a>
+        <a class="btn btn-ok" href="https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk">Tải APK mới nhất</a>
+        <a class="btn btn-acc" href="manifest.json">manifest.json</a>
+        <a class="btn btn-ghost" href="https://github.com/HieuNgx1942/StickS3-Print/releases/tag/latest">Release</a>
+        <a class="btn btn-ghost" href="https://github.com/HieuNgx1942/StickS3-Print">Repo</a>
       </div>
-      <p class="meta">Hot-update JS/config tự động tải qua <code>manifest.json</code>, APK mới tải qua GitHub Releases.</p>
+      <p class="meta" id="changelogText"></p>
     </div>
 
     <div class="card">
-      <h2>2. Tải trực tiếp Firmware StickS3 (v2.5 — 4 phân vùng)</h2>
+      <h2>Firmware StickS3</h2>
       <div class="btn-row">
-        <a class="btn btn-ghost" href="fw/bootloader.bin">bootloader.bin (0x000000)</a>
-        <a class="btn btn-ghost" href="fw/partitions.bin">partitions.bin (0x008000)</a>
-        <a class="btn btn-ghost" href="fw/boot_app0.bin">boot_app0.bin (0x00E000)</a>
-        <a class="btn btn-ghost" href="fw/firmware.bin">firmware.bin (0x010000)</a>
+        <a class="btn btn-ghost" href="fw/bootloader.bin">bootloader.bin</a>
+        <a class="btn btn-ghost" href="fw/partitions.bin">partitions.bin</a>
+        <a class="btn btn-ghost" href="fw/boot_app0.bin">boot_app0.bin</a>
+        <a class="btn btn-ghost" href="fw/firmware.bin">firmware.bin</a>
       </div>
-      <p class="meta">App Android có thể tự tải 4 file này từ <code>/fw/</code> và nạp thẳng qua cáp USB-C ↔ USB-C.</p>
     </div>
 
     <div class="card">
-      <h2>3. Hướng dẫn cập nhật nhanh</h2>
+      <h2>Cập nhật nhanh</h2>
       <ol>
-        <li>Cài <strong>StickS3Companion.apk v2.6</strong> (hoặc mở app cũ → tab <strong>Cài đặt</strong> → nhập URL trên → <strong>Cập nhật ngay</strong>).</li>
-        <li>Từ v2.6 trở đi, app mặc định trỏ sẵn về URL GitHub Pages này nên luôn kiểm tra được bản vá 24/7.</li>
-        <li>Muốn cập nhật Firmware StickS3: cắm cáp USB-C ↔ USB-C từ điện thoại sang StickS3 → bấm <strong>🔥 Cài lại FW</strong>.</li>
-        <li>Cầu nối <strong>MCP debug từ xa</strong> đọc trường <code>mcpBridgeUrl</code> trong <code>config.json</code> (vì GitHub Pages là hosting tĩnh chỉ phát OTA/FW).</li>
+        <li>Cài <code>StickS3Companion.apk</code> (từ bản v2.6 tự trỏ sẵn về URL này).</li>
+        <li>Trong tab <strong>Hệ thống</strong>, bấm <strong>Lưu</strong> ở mục <strong>Phiên AI</strong> trước khi nâng cấp để giữ đăng nhập Google.</li>
+        <li>Cắm cáp USB-C sang StickS3 rồi bấm <strong>Nạp FW</strong> khi cần cập nhật firmware.</li>
       </ol>
     </div>
   </div>
+  <script>
+    fetch('manifest.json?t=' + Date.now()).then(r => r.json()).then(m => {
+      document.getElementById('liveMeta').textContent =
+        'Bản mới nhất: APK code ' + m.latestNativeVersion + ' • Hot v' + m.hotVersion;
+      if (m.changelog) document.getElementById('changelogText').textContent = m.changelog;
+    }).catch(() => {});
+  </script>
 </body>
 </html>

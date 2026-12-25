@@ -176,6 +176,7 @@
     var groups = [
       'model-response message-content',
       '[data-message-author-role="assistant"]',
+      '[data-testid*="assistant-message"], .duckai-assistant-message',
       'message-content, .model-response-text, [data-message-author-role="model"]',
       '.prose, .markdown'
     ];
@@ -263,8 +264,10 @@
       'button.send-button:not([disabled])',
       'button[data-test-id="send-button"]:not([disabled])',
       'button[data-testid="send-button"]:not([disabled])',
+      'button[data-testid="fruitjuice-send-button"]:not([disabled])',
       'button[aria-label*="Send"]:not([disabled])',
       'button[aria-label*="Gửi"]:not([disabled])',
+      'form button[type="submit"]:not([disabled])',
       'button[type="submit"]:not([disabled])'
     ];
     for (var i = 0; i < sels.length; i++) {
@@ -633,7 +636,7 @@
   }
 
   window.__sticks3 = {
-    version: 3,
+    version: 4,
     extractLatest: extractLatest,
     askText: askText,
     sendFileAsText: sendFileAsText,
