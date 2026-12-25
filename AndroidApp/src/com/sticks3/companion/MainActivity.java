@@ -66,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity implements BleManager.Listener {
     private static final int REQ_PERM           = 101;
@@ -153,6 +154,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private int aiSite = 0;
     private boolean keepScreenOn = true;
     private String lastRecognizedQuery = "";
+    private volatile boolean voiceStreamingActive = false;
+    private final AtomicBoolean partialSttBusy = new AtomicBoolean(false);
+    private String lastSentCaption = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -173,8 +177,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
             wakeLock.setReferenceCounted(false);
         }
 
-        // Restore persisted AI cookies BEFORE initializing WebView so Google login survives updates!
-        AiSessionCache.restoreCookiesBeforeLoad(this);
+        // Restore raw WebView cookie DB (only if missing or queued import) BEFORE creating WebView!
+        AiSessionCache.restoreDbIfMissingBeforeWebView(this);
 
         ble = new BleManager(this, this);
         usbHelper = new UsbStickS3(this);
@@ -187,9 +191,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 btnToggleBridge.setText(running ? "Tắt MCP" : "Bật MCP");
                 btnToggleBridge.setBackground(GlassUi.btnBg(
                     this,
-                    running ? GlassUi.C_WARN : GlassUi.C_ACC,
-                    0x33FFFFFF, 12));
-                btnToggleBridge.setTextColor(running ? 0xFF2B1800 : GlassUi.C_DARK_TXT);
+                    running ? 0x16FFFFFF : GlassUi.C_ACC,
+                    running ? 0x38FFFFFF : 0x33FFFFFF, 11));
+                btnToggleBridge.setTextColor(running ? GlassUi.C_TEXT : GlassUi.C_DARK_TXT);
             }
             if (tvStatus != null && running) {
                 tvStatus.setText(msg);
@@ -220,7 +224,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     @Override
     protected void onStop() {
         super.onStop();
-        AiSessionCache.flushAndBackupCookiesOnly(this);
+        AiSessionCache.flushCookiesOnly();
     }
 
     @Override
@@ -232,7 +236,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
     @Override
     protected void onDestroy() {
-        AiSessionCache.flushAndBackupCookiesOnly(this);
+        AiSessionCache.flushCookiesOnly();
         releaseWakeLock();
         stopAudio();
         if (remoteBridge != null) remoteBridge.stop();
@@ -318,7 +322,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
         titleCol.addView(tvStatus);
 
         Button btnFix = GlassUi.button(
-            this, "Sửa", 0x22F59E0B, GlassUi.C_WARN, 0x55F59E0B,
+            this, "Sửa", 0x14FFFFFF, GlassUi.C_TEXT, GlassUi.C_BORDER,
             GlassIcons.Kind.WRENCH, true, this::showFixDialog);
         LinearLayout.LayoutParams fixLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -396,7 +400,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
             boolean active = (i == idx);
             tabViews[i].setVisibility(active ? View.VISIBLE : View.GONE);
             tabBtns[i].setBackground(GlassUi.tabBg(this, active));
-            int fg = active ? GlassUi.C_ACC : GlassUi.C_MUTED;
+            int fg = active ? GlassUi.C_TEXT : GlassUi.C_MUTED;
             tabBtns[i].setTextColor(fg);
             tabBtns[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
             GlassIcons.Kind kind = (GlassIcons.Kind) tabBtns[i].getTag();
@@ -526,10 +530,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                AiSessionCache.restoreLocalStorageIfNeeded(MainActivity.this, view, url);
                 injectHotBridge();
                 long now = System.currentTimeMillis();
-                if (now - lastSessionBackupMs > 15000L) {
+                if (now - lastSessionBackupMs > 25000L) {
                     lastSessionBackupMs = now;
                     AiSessionCache.backupNow(MainActivity.this, view, (ok, summary) -> {
                         if (tvSessionInfo != null) tvSessionInfo.setText(summary);
@@ -538,7 +541,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
             }
         });
 
-        webView.loadUrl(getAiSiteUrl(aiSite));
+        // One-time cleanup of duplicate cookies from v3.0 before loading Google/Gemini
+        AiSessionCache.cleanupLegacyCorruptCookiesOnce(this, () -> webView.loadUrl(getAiSiteUrl(aiSite)));
         box.addView(webView);
 
         tvWebInfo = GlassUi.text(this, "Sẵn sàng", 11f, GlassUi.C_MUTED, false);
@@ -580,7 +584,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
         swSaveWeb = GlassUi.glassSwitch(this, "Lưu", false);
         swSaveWeb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
 
-        Button bPush = GlassUi.button(this, "Gửi", GlassUi.C_OK, 0xFF042410, 0x33FFFFFF,
+        Button bPush = GlassUi.button(this, "Gửi", GlassUi.C_ACC, GlassUi.C_DARK_TXT, 0x33FFFFFF,
             GlassIcons.Kind.SEND, true, this::extractGeminiAndSend);
 
         bar.addView(bPhoneMic, weightLp(0.85f, 36));
@@ -794,30 +798,35 @@ public class MainActivity extends Activity implements BleManager.Listener {
         c1.addView(swKeepScreen);
         col.addView(c1);
 
-        // Card 2: Phiên AI (persistent Google/ChatGPT/Duck.ai cookie & localStorage cache)
+        // Card 2: Phiên AI (raw WebView cookie DB backup/restore — safe for Google login)
         LinearLayout cSess = GlassUi.card(this, "Phiên AI");
-        tvSessionInfo = GlassUi.text(this, AiSessionCache.getCacheSummary(this), 11.5f, GlassUi.C_OK, false);
+        tvSessionInfo = GlassUi.text(this, AiSessionCache.getCacheSummary(this), 11.5f, GlassUi.C_MUTED, false);
         cSess.addView(tvSessionInfo);
 
         LinearLayout sRow = new LinearLayout(this);
         sRow.setOrientation(LinearLayout.HORIZONTAL);
         sRow.setPadding(0, dp(8), 0, 0);
-        sRow.addView(GlassUi.successBtn(this, "Lưu", GlassIcons.Kind.SAVE, () ->
+        sRow.addView(GlassUi.primaryBtn(this, "Lưu", GlassIcons.Kind.SAVE, () ->
             AiSessionCache.backupNow(this, webView, (ok, summary) -> {
                 tvSessionInfo.setText(summary);
-                toast("Đã lưu phiên AI");
+                toast("Đã lưu DB cookie");
             })), weightLp(1f, 38));
-        sRow.addView(GlassUi.primaryBtn(this, "Khôi phục", GlassIcons.Kind.KEY, () -> {
-            AiSessionCache.restoreCookiesBeforeLoad(this);
-            if (webView != null) webView.reload();
-            tvSessionInfo.setText(AiSessionCache.getCacheSummary(this));
-            toast("Đã khôi phục phiên AI");
-        }), weightLp(1.1f, 38));
+        sRow.addView(GlassUi.secondaryBtn(this, "Xoá cookie", GlassIcons.Kind.TRASH, () ->
+            new AlertDialog.Builder(this)
+                .setTitle("Xoá cookie?")
+                .setMessage("Dùng khi Google báo lỗi cookie để đăng nhập lại sạch.")
+                .setPositiveButton("Xoá", (d, w) -> AiSessionCache.clearAllCookies(this, () -> {
+                    tvSessionInfo.setText(AiSessionCache.getCacheSummary(this));
+                    if (webView != null) webView.loadUrl(getAiSiteUrl(aiSite));
+                    toast("Đã xoá sạch cookie");
+                }))
+                .setNegativeButton("Huỷ", null)
+                .show()), weightLp(1.25f, 38));
         sRow.addView(GlassUi.secondaryBtn(this, "Xuất", GlassIcons.Kind.UPLOAD, () -> {
             Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("application/json");
-            i.putExtra(Intent.EXTRA_TITLE, "sticks3_ai_session.json");
+            i.setType("application/zip");
+            i.putExtra(Intent.EXTRA_TITLE, "sticks3_ai_db.zip");
             startActivityForResult(i, REQ_EXPORT_SESSION);
         }), weightLp(0.95f, 38));
         sRow.addView(GlassUi.secondaryBtn(this, "Nhập", GlassIcons.Kind.DOWNLOAD, () -> {
@@ -831,7 +840,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
         // Card 3: Cập nhật
         LinearLayout c2 = GlassUi.card(this, "Cập nhật");
-        tvVersionInfo = GlassUi.text(this, "", 12f, GlassUi.C_OK, true);
+        tvVersionInfo = GlassUi.text(this, "", 12f, GlassUi.C_TEXT, true);
         refreshVersionLabel();
         c2.addView(tvVersionInfo);
 
@@ -1098,14 +1107,14 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 10.5f, isSample ? GlassUi.C_ACC : GlassUi.C_MUTED, false));
             item.addView(info);
 
-            Button bOpen = GlassUi.button(this, "Mở", 0x3338BDF8, GlassUi.C_ACC, 0x6638BDF8,
+            Button bOpen = GlassUi.button(this, "Mở", 0x1EFFFFFF, GlassUi.C_TEXT, 0x33FFFFFF,
                 GlassIcons.Kind.OPEN, true, () -> openDocOnS3(name));
             LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             olp.rightMargin = dp(5);
             item.addView(bOpen, olp);
 
-            Button bDel = GlassUi.button(this, "Xoá", 0x22EF4444, GlassUi.C_DANGER, 0x55EF4444,
+            Button bDel = GlassUi.button(this, "Xoá", 0x14FFFFFF, GlassUi.C_DANGER, 0x36D97777,
                 GlassIcons.Kind.TRASH, true, () -> confirmDeleteOneDoc(name));
             item.addView(bDel);
 
@@ -1501,10 +1510,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     String summary = is != null ? AiSessionCache.importFromStream(this, is) : null;
                     if (summary != null) {
                         if (tvSessionInfo != null) tvSessionInfo.setText(summary);
-                        if (webView != null) webView.reload();
-                        toast("Đã nhập phiên AI");
+                        toast(summary);
                     } else {
-                        toast("Tệp phiên không hợp lệ");
+                        toast("Tệp DB không hợp lệ (.zip)");
                     }
                 } catch (Exception e) {
                     toast("Lỗi nhập: " + e.getMessage());
@@ -1690,9 +1698,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
         btnConn.setText(connected ? "Ngắt" : "Kết nối");
         btnConn.setBackground(GlassUi.btnBg(
             this,
-            connected ? 0x22FFFFFF : GlassUi.C_ACC,
-            connected ? GlassUi.C_BORDER : 0x44FFFFFF,
-            10));
+            connected ? 0x14FFFFFF : GlassUi.C_ACC,
+            connected ? GlassUi.C_BORDER : 0x33FFFFFF,
+            9));
         btnConn.setTextColor(connected ? GlassUi.C_TEXT : GlassUi.C_DARK_TXT);
         Drawable ic = GlassIcons.get(this, GlassIcons.Kind.CONNECT, connected ? GlassUi.C_TEXT : GlassUi.C_DARK_TXT, 14);
         btnConn.setCompoundDrawables(ic, null, null, null);
@@ -1714,19 +1722,72 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
     @Override
     public void onVoiceStreaming(int bytesReceived, int elapsedMs) {
+        if (!voiceStreamingActive) {
+            voiceStreamingActive = true;
+            lastSentCaption = "";
+        }
         String s = String.format(Locale.ROOT, "Đang thu: %.1fs (%d KB)", elapsedMs / 1000.0, bytesReceived / 1024);
-        tvVoiceStatus.setText(s);
-        tvWebInfo.setText(s);
+        if (lastSentCaption.isEmpty()) {
+            tvVoiceStatus.setText(s);
+            tvWebInfo.setText(s);
+        }
+    }
+
+    @Override
+    public void onVoicePartial(byte[] adpcmSnapshot, int sampleRate, int elapsedMs) {
+        if (!voiceStreamingActive || adpcmSnapshot == null || adpcmSnapshot.length < 4000) return;
+        if (!partialSttBusy.compareAndSet(false, true)) return;
+
+        new Thread(() -> {
+            try {
+                short[] fullPcm = ImaAdpcm.decodeToPcmOnly(adpcmSnapshot);
+                if (fullPcm.length < 4000) {
+                    partialSttBusy.set(false);
+                    return;
+                }
+                // Decode at most the trailing ~12s (192000 samples @ 16kHz) so live captions stay responsive
+                int maxSamples = 192000;
+                short[] slice = (fullPcm.length > maxSamples)
+                    ? java.util.Arrays.copyOfRange(fullPcm, fullPcm.length - maxSamples, fullPcm.length)
+                    : fullPcm;
+                LocalSttEngine.transcribe(MainActivity.this, slice, sampleRate, new LocalSttEngine.Callback() {
+                    @Override
+                    public void onResult(String text) {
+                        partialSttBusy.set(false);
+                        if (!voiceStreamingActive) return;
+                        String clean = (text == null) ? "" : text.trim();
+                        if (clean.isEmpty() || clean.equals(lastSentCaption)) return;
+                        lastSentCaption = clean;
+                        tvVoiceStatus.setText(clean);
+                        tvWebInfo.setText(clean);
+                        if (ble != null && ble.isConnected()) {
+                            ble.sendLiveCaption(clean);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String reason) {
+                        partialSttBusy.set(false);
+                    }
+                });
+            } catch (Throwable ignored) {
+                partialSttBusy.set(false);
+            }
+        }, "StickS3-LiveSTT").start();
     }
 
     @Override
     public void onVoiceCancelled() {
+        voiceStreamingActive = false;
+        lastSentCaption = "";
         tvVoiceStatus.setText("Đã huỷ thu");
         tvWebInfo.setText("Đã huỷ thu");
     }
 
     @Override
     public void onVoiceReceived(short[] pcm, byte[] wavBytes, int sampleRate, int durationMs) {
+        voiceStreamingActive = false;
+        lastSentCaption = "";
         try {
             File f = new File(getCacheDir(), "sticks3_voice.wav");
             try (FileOutputStream fos = new FileOutputStream(f)) {

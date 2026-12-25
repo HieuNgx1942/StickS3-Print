@@ -447,6 +447,29 @@ void tick(int batteryPct, bool isCharging) {
   }
 }
 
+bool consumeLiveStatus(String& out) {
+  if (!g_statusMsgReady) return false;
+  char msg[161];
+  portENTER_CRITICAL(&g_mux);
+  if (!g_statusMsgReady) {
+    portEXIT_CRITICAL(&g_mux);
+    return false;
+  }
+  memcpy(msg, g_rxStatusBuf, sizeof(msg));
+  g_statusMsgReady = false;
+  portEXIT_CRITICAL(&g_mux);
+  if (!msg[0]) return false;
+  out = FontMgr::normalizeVietnameseUtf8(String(msg));
+  return out.length() > 0;
+}
+
+void clearLiveStatus() {
+  portENTER_CRITICAL(&g_mux);
+  g_statusMsgReady = false;
+  g_rxStatusBuf[0] = '\0';
+  portEXIT_CRITICAL(&g_mux);
+}
+
 bool beginVoiceStream(uint32_t sampleRate) {
   if (!g_connected || !g_txChar) return false;
   uint16_t mtu = 23;

@@ -1,8 +1,8 @@
 {
-  "hotVersion": 5,
+  "hotVersion": 6,
   "minNativeVersion": 2,
-  "latestNativeVersion": 9,
-  "changelog": "v3.0: Giao diện Mica - Kính lỏng đồng bộ App & Firmware, bỏ emoji, rút gọn tên chức năng, sắp xếp lại thứ tự tab & menu, thêm bộ nhớ đệm phiên tài khoản AI (giữ đăng nhập Google khi cập nhật), tối ưu AGC mic/BLE/USB-C/STT và pin.",
+  "latestNativeVersion": 10,
+  "changelog": "v3.1: Hiện trực tiếp câu đang nói trên StickS3 khi thu âm, sửa triệt để lỗi cookie Google bằng sao lưu DB WebView gốc (kèm dọn cookie lỗi v3.0 một lần), đổi sang giao diện Smoked Mica đơn sắc tinh gọn.",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

@@ -1,14 +1,11 @@
 package com.sticks3.companion;
 
 import android.content.Context;
-import android.net.Uri;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
 import android.webkit.WebView;
-
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -16,78 +13,277 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
-import java.util.Iterator;
 import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
- * Persistent AI account session cache (cookies + origin localStorage).
- * Saves atomically to filesDir/ai_session_cache.json and mirrors to externalFilesDir
- * so Google/Gemini, ChatGPT, and Duck.ai logins survive APK updates seamlessly.
- * Security: NEVER logs cookie or token values anywhere.
+ * Raw Chromium WebView Cookie DB backup/restore (preserves exact Domain, HttpOnly, SameSite,
+ * __Host-, __Secure- attributes without ever re-injecting strings via CookieManager.setCookie()).
+ *
+ * Includes a one-time cleanup migration for v3.0's duplicate-cookie bug that caused Google
+ * "problem with cookies" errors on accounts.google.com.
  */
 public class AiSessionCache {
-    private static final String FILE_NAME = "ai_session_cache.json";
-    private static final String[] DOMAINS = new String[]{
-        "https://google.com",
-        "https://www.google.com",
-        "https://accounts.google.com",
-        "https://gemini.google.com",
-        "https://myaccount.google.com",
-        "https://ogs.google.com",
-        "https://chatgpt.com",
-        "https://openai.com",
-        "https://auth.openai.com",
-        "https://duck.ai",
-        "https://duckduckgo.com"
+    private static final String PREFS = "sticks3_prefs";
+    private static final String KEY_COOKIE_FIX_V31 = "cookie_fix_v31_done";
+    private static final String KEY_PENDING_RESTORE = "pending_db_restore_v31";
+    private static final String KEY_SAVED_AT = "ai_db_saved_at";
+    private static final String DB_ZIP_NAME = "ai_session_db.zip";
+    private static final String LEGACY_JSON_NAME = "ai_session_cache.json";
+
+    private static final String[] DB_REL_PATHS = new String[]{
+        "Default/Cookies",
+        "Default/Cookies-wal",
+        "Default/Cookies-shm",
+        "Default/Cookies-journal",
+        "Cookies",
+        "Cookies-wal",
+        "Cookies-shm",
+        "Cookies-journal",
+        "Local State"
     };
 
     public interface StatusCallback {
         void onDone(boolean ok, String summary);
     }
 
-    private static File primaryFile(Context ctx) {
-        return new File(ctx.getFilesDir(), FILE_NAME);
+    private static File webViewDir(Context ctx) {
+        return new File(ctx.getDataDir(), "app_webview");
     }
 
-    private static File mirrorFile(Context ctx) {
+    private static File primaryZip(Context ctx) {
+        return new File(ctx.getFilesDir(), DB_ZIP_NAME);
+    }
+
+    private static File mirrorZip(Context ctx) {
         File ext = ctx.getExternalFilesDir(null);
-        return ext != null ? new File(ext, FILE_NAME) : null;
+        return ext != null ? new File(ext, DB_ZIP_NAME) : null;
     }
 
-    private static JSONObject loadCacheJson(Context ctx) {
-        File p = primaryFile(ctx);
-        JSONObject obj = readJsonFile(p);
-        if (obj != null) return obj;
-        File m = mirrorFile(ctx);
-        if (m != null) {
-            obj = readJsonFile(m);
-            if (obj != null) return obj;
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    public static String getCacheSummary(Context ctx) {
+        File z = primaryZip(ctx);
+        if (!z.exists() || z.length() == 0) {
+            File m = mirrorZip(ctx);
+            if (m != null && m.exists() && m.length() > 0) z = m;
         }
-        return new JSONObject();
+        long ts = prefs(ctx).getLong(KEY_SAVED_AT, 0L);
+        if (prefs(ctx).getBoolean(KEY_PENDING_RESTORE, false)) {
+            return "Đang chờ mở lại app để khôi phục DB";
+        }
+        if (!z.exists() || z.length() == 0 || ts <= 0) {
+            return "Chưa có bản sao lưu DB cookie.";
+        }
+        String tStr = new SimpleDateFormat("HH:mm dd/MM", Locale.ROOT).format(new Date(ts));
+        long kb = Math.max(1, (z.length() + 512) / 1024);
+        return "Đã lưu DB (" + kb + " KB) • " + tStr;
     }
 
-    private static JSONObject readJsonFile(File f) {
-        if (f == null || !f.exists() || f.length() == 0) return null;
-        try (FileInputStream fis = new FileInputStream(f); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[4096];
+    /**
+     * MUST be called in onCreate() BEFORE creating any WebView or calling CookieManager.getInstance()!
+     * Only restores if a forced import is queued OR if the WebView Cookies DB is missing/empty.
+     */
+    public static void restoreDbIfMissingBeforeWebView(Context ctx) {
+        try {
+            File wvDir = webViewDir(ctx);
+            File dbNew = new File(wvDir, "Default/Cookies");
+            File dbOld = new File(wvDir, "Cookies");
+            boolean forced = prefs(ctx).getBoolean(KEY_PENDING_RESTORE, false);
+            boolean missing = (!dbNew.exists() || dbNew.length() < 4096) &&
+                              (!dbOld.exists() || dbOld.length() < 4096);
+            if (!forced && !missing) return;
+
+            File src = primaryZip(ctx);
+            if (!src.exists() || src.length() == 0) {
+                File m = mirrorZip(ctx);
+                if (m != null && m.exists() && m.length() > 0) src = m;
+            }
+            if (!src.exists() || src.length() == 0) {
+                if (forced) prefs(ctx).edit().putBoolean(KEY_PENDING_RESTORE, false).apply();
+                return;
+            }
+
+            if (extractZipToWebViewDir(src, wvDir)) {
+                prefs(ctx).edit()
+                    .putBoolean(KEY_PENDING_RESTORE, false)
+                    .putBoolean(KEY_COOKIE_FIX_V31, true)
+                    .apply();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * One-time cleanup of duplicate/corrupt Google cookies injected by v3.0's string-based setCookie().
+     */
+    public static void cleanupLegacyCorruptCookiesOnce(Context ctx, Runnable onReady) {
+        SharedPreferences p = prefs(ctx);
+        if (p.getBoolean(KEY_COOKIE_FIX_V31, false)) {
+            if (onReady != null) onReady.run();
+            return;
+        }
+        try {
+            new File(ctx.getFilesDir(), LEGACY_JSON_NAME).delete();
+            File ext = ctx.getExternalFilesDir(null);
+            if (ext != null) new File(ext, LEGACY_JSON_NAME).delete();
+        } catch (Exception ignored) {}
+
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.removeAllCookies(ignored -> {
+                try { cm.flush(); } catch (Exception ignored2) {}
+                p.edit().putBoolean(KEY_COOKIE_FIX_V31, true).apply();
+                if (onReady != null) new Handler(Looper.getMainLooper()).post(onReady);
+            });
+        } catch (Exception e) {
+            p.edit().putBoolean(KEY_COOKIE_FIX_V31, true).apply();
+            if (onReady != null) onReady.run();
+        }
+    }
+
+    public static void clearAllCookies(Context ctx, Runnable onDone) {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.removeAllCookies(ignored -> {
+                try { cm.flush(); } catch (Exception ignored2) {}
+                try { primaryZip(ctx).delete(); } catch (Exception ignored3) {}
+                try {
+                    File m = mirrorZip(ctx);
+                    if (m != null) m.delete();
+                } catch (Exception ignored4) {}
+                prefs(ctx).edit().remove(KEY_SAVED_AT).putBoolean(KEY_PENDING_RESTORE, false).apply();
+                if (onDone != null) new Handler(Looper.getMainLooper()).post(onDone);
+            });
+        } catch (Exception e) {
+            if (onDone != null) onDone.run();
+        }
+    }
+
+    public static void flushCookiesOnly() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
+    }
+
+    public static String backupRawWebViewDb(Context ctx) {
+        flushCookiesOnly();
+        try {
+            File wvDir = webViewDir(ctx);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            int count = 0;
+            try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+                for (String rel : DB_REL_PATHS) {
+                    File f = new File(wvDir, rel);
+                    if (!f.exists() || !f.isFile() || f.length() == 0) continue;
+                    ZipEntry e = new ZipEntry(rel);
+                    zos.putNextEntry(e);
+                    try (FileInputStream fis = new FileInputStream(f)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = fis.read(buf)) != -1) zos.write(buf, 0, n);
+                    }
+                    zos.closeEntry();
+                    count++;
+                }
+            }
+            if (count == 0) return getCacheSummary(ctx);
+
+            byte[] zipBytes = baos.toByteArray();
+            writeAtomic(primaryZip(ctx), zipBytes);
+            File m = mirrorZip(ctx);
+            if (m != null) {
+                try { writeAtomic(m, zipBytes); } catch (Exception ignored) {}
+            }
+            prefs(ctx).edit().putLong(KEY_SAVED_AT, System.currentTimeMillis()).apply();
+            return getCacheSummary(ctx);
+        } catch (Exception e) {
+            return "Lỗi sao lưu DB cookie";
+        }
+    }
+
+    public static void backupNow(Context ctx, WebView webView, StatusCallback cb) {
+        final Handler main = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            String summary = backupRawWebViewDb(ctx);
+            if (cb != null) main.post(() -> cb.onDone(true, summary));
+        }, "StickS3-DB-Backup").start();
+    }
+
+    public static boolean exportToStream(Context ctx, OutputStream os) {
+        try {
+            backupRawWebViewDb(ctx);
+            File z = primaryZip(ctx);
+            if (!z.exists() || z.length() == 0) return false;
+            try (FileInputStream fis = new FileInputStream(z)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = fis.read(buf)) != -1) os.write(buf, 0, n);
+            }
+            os.flush();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static String importFromStream(Context ctx, InputStream is) {
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
             int n;
-            while ((n = fis.read(buf)) != -1) out.write(buf, 0, n);
-            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-        } catch (Exception ignored) {
+            while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
+            byte[] data = out.toByteArray();
+            if (data.length < 22 || data[0] != 'P' || data[1] != 'K') return null;
+
+            writeAtomic(primaryZip(ctx), data);
+            File m = mirrorZip(ctx);
+            if (m != null) {
+                try { writeAtomic(m, data); } catch (Exception ignored) {}
+            }
+            prefs(ctx).edit()
+                .putLong(KEY_SAVED_AT, System.currentTimeMillis())
+                .putBoolean(KEY_PENDING_RESTORE, true)
+                .apply();
+            return "Đã nhập DB — hãy tắt hẳn & mở lại app";
+        } catch (Exception e) {
             return null;
         }
     }
 
-    private static void saveCacheAtomic(Context ctx, JSONObject obj) throws Exception {
-        byte[] bytes = obj.toString().getBytes(StandardCharsets.UTF_8);
-        writeAtomic(primaryFile(ctx), bytes);
-        File m = mirrorFile(ctx);
-        if (m != null) {
-            try { writeAtomic(m, bytes); } catch (Exception ignored) {}
+    private static boolean extractZipToWebViewDir(File zipFile, File wvDir) {
+        boolean any = false;
+        if (!wvDir.exists()) wvDir.mkdirs();
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile))) {
+            ZipEntry entry;
+            byte[] buf = new byte[8192];
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName().replace('\\', '/');
+                if (name.contains("..") || name.startsWith("/")) continue;
+                boolean allowed = false;
+                for (String rel : DB_REL_PATHS) {
+                    if (rel.equals(name)) { allowed = true; break; }
+                }
+                if (!allowed) continue;
+
+                File target = new File(wvDir, name);
+                File parent = target.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                try (FileOutputStream fos = new FileOutputStream(target)) {
+                    int n;
+                    while ((n = zis.read(buf)) != -1) fos.write(buf, 0, n);
+                }
+                zis.closeEntry();
+                any = true;
+            }
+        } catch (Exception ignored) {
+            return false;
         }
+        return any;
     }
 
     private static void writeAtomic(File target, byte[] data) throws Exception {
@@ -97,7 +293,6 @@ public class AiSessionCache {
             fos.getFD().sync();
         }
         if (target.exists() && !target.delete()) {
-            // Fallback direct overwrite if delete blocked
             try (FileOutputStream fos = new FileOutputStream(target)) {
                 fos.write(data);
                 fos.getFD().sync();
@@ -111,177 +306,6 @@ public class AiSessionCache {
                 fos.getFD().sync();
             }
             tmp.delete();
-        }
-    }
-
-    public static String getCacheSummary(Context ctx) {
-        JSONObject obj = loadCacheJson(ctx);
-        long ts = obj.optLong("updatedAt", 0L);
-        JSONObject cookies = obj.optJSONObject("cookies");
-        int domainCount = cookies != null ? cookies.length() : 0;
-        if (ts <= 0 || domainCount == 0) {
-            return "Chưa có bản lưu phiên AI.";
-        }
-        String tStr = new SimpleDateFormat("HH:mm dd/MM", Locale.ROOT).format(new Date(ts));
-        return "Đã lưu " + domainCount + " miền • " + tStr;
-    }
-
-    public static void restoreCookiesBeforeLoad(Context ctx) {
-        try {
-            CookieManager cm = CookieManager.getInstance();
-            cm.setAcceptCookie(true);
-            JSONObject obj = loadCacheJson(ctx);
-            JSONObject cookies = obj.optJSONObject("cookies");
-            if (cookies == null || cookies.length() == 0) return;
-
-            Iterator<String> it = cookies.keys();
-            while (it.hasNext()) {
-                String domainUrl = it.next();
-                String raw = cookies.optString(domainUrl, "");
-                if (raw.isEmpty()) continue;
-                String[] parts = raw.split(";");
-                for (String part : parts) {
-                    String kv = part.trim();
-                    if (kv.isEmpty() || !kv.contains("=")) continue;
-                    cm.setCookie(domainUrl, kv + "; path=/; Secure");
-                }
-            }
-            cm.flush();
-        } catch (Exception ignored) {}
-    }
-
-    public static String flushAndBackupCookiesOnly(Context ctx) {
-        try {
-            CookieManager cm = CookieManager.getInstance();
-            cm.flush();
-            JSONObject root = loadCacheJson(ctx);
-            JSONObject cookiesObj = root.optJSONObject("cookies");
-            if (cookiesObj == null) cookiesObj = new JSONObject();
-
-            for (String domain : DOMAINS) {
-                String c = cm.getCookie(domain);
-                if (c != null && !c.trim().isEmpty()) {
-                    cookiesObj.put(domain, c.trim());
-                }
-            }
-            root.put("version", 1);
-            root.put("updatedAt", System.currentTimeMillis());
-            root.put("cookies", cookiesObj);
-            if (!root.has("localStorage")) {
-                root.put("localStorage", new JSONObject());
-            }
-            saveCacheAtomic(ctx, root);
-            return getCacheSummary(ctx);
-        } catch (Exception e) {
-            return "Lỗi lưu phiên AI";
-        }
-    }
-
-    public static void backupNow(Context ctx, WebView webView, StatusCallback cb) {
-        final Handler main = new Handler(Looper.getMainLooper());
-        String summary = flushAndBackupCookiesOnly(ctx);
-
-        if (webView == null) {
-            if (cb != null) main.post(() -> cb.onDone(true, summary));
-            return;
-        }
-        String url = webView.getUrl();
-        String origin = extractOrigin(url);
-        if (origin == null || origin.isEmpty()) {
-            if (cb != null) main.post(() -> cb.onDone(true, summary));
-            return;
-        }
-
-        String js = "(function(){try{var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify(o);}catch(e){return '';}})()";
-        webView.evaluateJavascript(js, value -> {
-            try {
-                if (value != null && !value.equals("null") && !value.equals("\"\"")) {
-                    String decoded = new JSONArray("[" + value + "]").getString(0);
-                    if (decoded != null && !decoded.isEmpty() && decoded.startsWith("{")) {
-                        JSONObject lsMap = new JSONObject(decoded);
-                        if (lsMap.length() > 0 && lsMap.toString().length() <= 262144) {
-                            JSONObject root = loadCacheJson(ctx);
-                            JSONObject allLs = root.optJSONObject("localStorage");
-                            if (allLs == null) allLs = new JSONObject();
-                            allLs.put(origin, lsMap);
-                            root.put("localStorage", allLs);
-                            root.put("updatedAt", System.currentTimeMillis());
-                            saveCacheAtomic(ctx, root);
-                        }
-                    }
-                }
-            } catch (Exception ignored) {}
-            String done = getCacheSummary(ctx);
-            if (cb != null) main.post(() -> cb.onDone(true, done));
-        });
-    }
-
-    public static void restoreLocalStorageIfNeeded(Context ctx, WebView webView, String url) {
-        if (webView == null) return;
-        String origin = extractOrigin(url);
-        if (origin == null || origin.isEmpty()) return;
-        try {
-            JSONObject root = loadCacheJson(ctx);
-            JSONObject allLs = root.optJSONObject("localStorage");
-            if (allLs == null) return;
-            JSONObject saved = allLs.optJSONObject(origin);
-            if (saved == null || saved.length() == 0) return;
-
-            String jsonLiteral = JSONObject.quote(saved.toString());
-            String js = "(function(){try{var d=JSON.parse(" + jsonLiteral + ");for(var k in d){if(d.hasOwnProperty(k)&&localStorage.getItem(k)===null){localStorage.setItem(k,d[k]);}}}catch(e){}})()";
-            webView.evaluateJavascript(js, null);
-        } catch (Exception ignored) {}
-    }
-
-    public static boolean exportToStream(Context ctx, OutputStream os) {
-        try {
-            flushAndBackupCookiesOnly(ctx);
-            JSONObject obj = loadCacheJson(ctx);
-            byte[] data = obj.toString(2).getBytes(StandardCharsets.UTF_8);
-            os.write(data);
-            os.flush();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    public static String importFromStream(Context ctx, InputStream is) {
-        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
-            String raw = new String(out.toByteArray(), StandardCharsets.UTF_8);
-            JSONObject obj = new JSONObject(raw);
-            if (!obj.has("cookies")) {
-                return null;
-            }
-            obj.put("updatedAt", System.currentTimeMillis());
-            saveCacheAtomic(ctx, obj);
-            restoreCookiesBeforeLoad(ctx);
-            return getCacheSummary(ctx);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static String extractOrigin(String url) {
-        if (url == null || url.isEmpty()) return null;
-        try {
-            Uri u = Uri.parse(url);
-            String scheme = u.getScheme();
-            String host = u.getHost();
-            if (scheme == null || host == null) return null;
-            if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return null;
-            String lower = host.toLowerCase(Locale.ROOT);
-            if (lower.contains("google.com") || lower.contains("chatgpt.com") ||
-                lower.contains("openai.com") || lower.contains("duck.ai") ||
-                lower.contains("duckduckgo.com")) {
-                return scheme + "://" + host;
-            }
-            return null;
-        } catch (Exception ignored) {
-            return null;
         }
     }
 }

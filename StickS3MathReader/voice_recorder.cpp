@@ -5,6 +5,8 @@
 #include <string.h>
 #include <algorithm>
 
+#include <vector>
+
 namespace VoiceRec {
 
 static constexpr uint32_t SAMPLE_RATE   = 16000;
@@ -243,6 +245,95 @@ bool recordClip(M5Canvas& canvas, const ThemeColors& theme) {
   return true;
 }
 
+static void drawRecLiveUi(M5Canvas& cv, const ThemeColors& th,
+                          const char* elapsedStr, const String& liveText, int barPct) {
+  int w = cv.width();
+  int h = cv.height();
+  cv.fillSprite(th.bg);
+
+  // Header: recording dot + "THU AM" on left, elapsed timer on right
+  cv.fillRect(0, 0, w, 18, th.statusBg);
+  cv.drawFastHLine(0, 0, w, th.glassSheen);
+  cv.drawFastHLine(0, 17, w, th.rule);
+  cv.fillCircle(10, 9, 3, 0xEF4444);
+  FontMgr::drawUtf8Px(cv, "THU ÂM", 18, 13, th.accent, 10);
+  if (elapsedStr && elapsedStr[0]) {
+    int tw = FontMgr::measureUtf8Px(elapsedStr, 10);
+    FontMgr::drawUtf8Px(cv, elapsedStr, w - tw - 7, 13, th.statusFg, 10);
+  }
+
+  // Center smoked-glass card showing the last 3 wrapped lines of spoken text
+  int cardX = 6, cardY = 22, cardW = w - 12, cardH = h - 38;
+  cv.fillRoundRect(cardX, cardY, cardW, cardH, 8, th.glassCard);
+  cv.drawRoundRect(cardX, cardY, cardW, cardH, 8, th.menuBorder);
+  cv.drawFastHLine(cardX + 6, cardY + 1, cardW - 12, th.glassSheen);
+
+  int maxTextW = cardW - 16;
+  String src = liveText;
+  src.trim();
+  if (src.length() == 0) {
+    const char* waitMsg = "Đang nghe...";
+    int ww = FontMgr::measureUtf8Px(waitMsg, 11);
+    FontMgr::drawUtf8Px(cv, waitMsg, std::max<int>(cardX + 8, (w - ww) / 2), cardY + 30, th.statusFg, 11);
+  } else {
+    // Word-wrap UTF-8 transcript into lines and display the most recent 3 lines
+    std::vector<String> lines;
+    String cur;
+    size_t i = 0, n = src.length();
+    const char* p = src.c_str();
+    while (i < n) {
+      while (i < n && p[i] == ' ') i++;
+      if (i >= n) break;
+      size_t start = i;
+      while (i < n && p[i] != ' ' && p[i] != '\n') i++;
+      String tok(p + start, i - start);
+      if (i < n && p[i] == '\n') i++;
+      String cand = cur.length() ? (cur + " " + tok) : tok;
+      if (cur.length() > 0 && FontMgr::measureUtf8Px(cand.c_str(), 11) > maxTextW) {
+        lines.push_back(cur);
+        cur = tok;
+      } else {
+        cur = cand;
+      }
+      // Trim extremely long single word safely by codepoints
+      while (cur.length() > 2 && FontMgr::measureUtf8Px(cur.c_str(), 11) > maxTextW) {
+        size_t cut = cur.length() - 1;
+        while (cut > 0 && ((uint8_t)cur[cut] & 0xC0) == 0x80) cut--;
+        lines.push_back(cur.substring(0, cut));
+        cur = cur.substring(cut);
+      }
+    }
+    if (cur.length() > 0) lines.push_back(cur);
+
+    size_t maxLines = 3;
+    size_t startIdx = (lines.size() > maxLines) ? (lines.size() - maxLines) : 0;
+    int lineH = 15;
+    int textY = cardY + 18;
+    for (size_t li = startIdx; li < lines.size(); li++) {
+      bool isNewest = (li + 1 == lines.size());
+      FontMgr::drawUtf8Px(cv, lines[li].c_str(), cardX + 8, textY, isNewest ? th.bold : th.fg, 11);
+      textY += lineH;
+    }
+  }
+
+  // Thin rounded audio level meter along the bottom of the card
+  int bx = cardX + 10;
+  int bw = cardW - 20;
+  int by = cardY + cardH - 12;
+  int pct = std::clamp<int>(barPct, 0, 100);
+  cv.fillRoundRect(bx, by, bw, 5, 2, th.scrollTrack);
+  int fillW = (bw * pct) / 100;
+  if (fillW > 2) {
+    uint32_t col = (pct > 80) ? 0xEF4444 : 0x22C55E;
+    cv.fillRoundRect(bx, by, fillW, 5, 2, col);
+  }
+
+  const char* hint = "A: Gửi  |  B: Huỷ";
+  int hw = FontMgr::measureUtf8Px(hint, 10);
+  FontMgr::drawUtf8Px(cv, hint, std::max<int>(4, (w - hw) / 2), h - 4, th.statusFg, 10);
+  cv.pushSprite(0, 0);
+}
+
 bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
   if (g_recording) return false;
   if (!BleLink::isConnected()) return false;
@@ -272,6 +363,7 @@ bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
   M5.update();
   (void)M5.BtnA.wasClicked();
 
+  BleLink::clearLiveStatus();
   if (cancelled || !BleLink::isConnected() || !BleLink::beginVoiceStream(SAMPLE_RATE)) {
     M5.Mic.end();
     g_recording = false;
@@ -281,6 +373,8 @@ bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
   size_t totalSamples = 0;
   bool stopDone = false;
   char timeBuf[32];
+  String liveText;
+  String incoming;
 
   while (!stopDone && !cancelled && BleLink::isConnected()) {
     if (!M5.Mic.record(chunk, CHUNK_SAMPLES, SAMPLE_RATE, false)) {
@@ -290,12 +384,18 @@ bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
       M5.update();
       if (M5.BtnB.wasClicked()) { cancelled = true; break; }
       if (M5.BtnA.wasClicked() && totalSamples >= MIN_SAMPLES) { stopDone = true; }
+      if (BleLink::consumeLiveStatus(incoming)) {
+        liveText = incoming;
+      }
       delay(4);
     }
     if (cancelled) break;
 
     if (!BleLink::sendVoicePcmChunk(chunk, CHUNK_SAMPLES)) {
       break;
+    }
+    if (BleLink::consumeLiveStatus(incoming)) {
+      liveText = incoming;
     }
 
     int64_t sumSq = 0;
@@ -307,7 +407,7 @@ bool recordAndStreamBle(M5Canvas& canvas, const ThemeColors& theme) {
     float rms = sqrtf((float)sumSq / (float)CHUNK_SAMPLES);
     int pct = std::clamp<int>((int)(rms * 100.0f / 5500.0f), 0, 100);
     formatElapsed(timeBuf, sizeof(timeBuf), totalSamples);
-    drawRecUi(canvas, theme, "THU ÂM AI", timeBuf, nullptr, "A: Gửi  |  B: Huỷ", pct, true);
+    drawRecLiveUi(canvas, theme, timeBuf, liveText, pct);
   }
 
   // Always power down ES8311 analog circuitry right after capture!

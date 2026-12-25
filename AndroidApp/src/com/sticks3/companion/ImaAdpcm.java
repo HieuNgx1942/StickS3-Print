@@ -48,6 +48,36 @@ public class ImaAdpcm {
         return pred;
     }
 
+    public static short[] decodeToPcmOnly(byte[] adpcm) {
+        if (adpcm == null || adpcm.length == 0) return new short[0];
+        int samples = adpcm.length * 2;
+        short[] pcm = new short[samples];
+        int[] state = new int[]{0, 0};
+        int peak = 0;
+        int p = 0;
+        for (int i = 0; i < adpcm.length; i++) {
+            int b = adpcm[i] & 0xFF;
+            int s0 = decodeNibble(b & 0x0F, state);
+            int s1 = decodeNibble((b >> 4) & 0x0F, state);
+            pcm[p++] = (short) s0;
+            pcm[p++] = (short) s1;
+            int a0 = Math.abs(s0);
+            int a1 = Math.abs(s1);
+            if (a0 > peak) peak = a0;
+            if (a1 > peak) peak = a1;
+        }
+        if (peak > 80 && peak < 14000) {
+            float gain = Math.min(10.0f, 20000.0f / (float) peak);
+            for (int i = 0; i < pcm.length; i++) {
+                int v = Math.round(pcm[i] * gain);
+                if (v > 32767) v = 32767;
+                if (v < -32768) v = -32768;
+                pcm[i] = (short) v;
+            }
+        }
+        return pcm;
+    }
+
     public static DecodedAudio decodeToPcmAndWav(byte[] adpcm, int sampleRate) {
         int samples = adpcm.length * 2;
         short[] pcm = new short[samples];

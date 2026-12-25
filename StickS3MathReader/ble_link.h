@@ -38,6 +38,8 @@ bool beginVoiceStream(uint32_t sampleRate);
 bool sendVoicePcmChunk(const int16_t* pcm, size_t sampleCount);
 bool endVoiceStream(uint32_t durationMs);
 void cancelVoiceStream();
+bool consumeLiveStatus(String& out);
+void clearLiveStatus();
 
 // Encodes 16-bit mono PCM into 4-bit IMA-ADPCM (4:1 compression) and streams over BLE Notify
 // Draws live progress bar onto StickS3 canvas.

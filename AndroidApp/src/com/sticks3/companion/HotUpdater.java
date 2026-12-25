@@ -29,8 +29,8 @@ import java.nio.charset.StandardCharsets;
  * - Detects when a native APK update is required/available and downloads + launches 1-tap install.
  */
 public class HotUpdater {
-    public static final int NATIVE_VERSION_CODE = 9;
-    public static final String NATIVE_VERSION_NAME = "3.0";
+    public static final int NATIVE_VERSION_CODE = 10;
+    public static final String NATIVE_VERSION_NAME = "3.1";
     public static final String DEFAULT_OTA_URL = "https://hieungx1942.github.io/StickS3-Print";
 
     private static final String PREFS = "sticks3_prefs";
@@ -200,8 +200,8 @@ public class HotUpdater {
     }
 
     public void downloadApkAndInstall(Activity act, String apkFullUrl, ProgressCallback cb) {
-        // Flush AI account cookies to persistent cache BEFORE launching APK installer
-        AiSessionCache.flushAndBackupCookiesOnly(act);
+        // Flush & back up raw WebView cookie DB BEFORE launching APK installer
+        AiSessionCache.backupRawWebViewDb(act);
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
@@ -233,7 +233,7 @@ public class HotUpdater {
                 }
                 main.post(() -> {
                     cb.onProgress(100);
-                    AiSessionCache.flushAndBackupCookiesOnly(act);
+                    AiSessionCache.backupRawWebViewDb(act);
                     launchApkInstaller(act);
                     cb.onDone(true, "Đã tải APK — bấm Cài đặt");
                 });

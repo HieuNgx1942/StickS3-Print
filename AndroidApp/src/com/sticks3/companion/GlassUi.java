@@ -6,7 +6,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.text.InputType;
 import android.util.TypedValue;
@@ -21,50 +20,37 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 /**
- * Mica / Liquid Glass design system for StickS3 Android Companion v3.0.
- * Zero emojis, crisp specular hairlines, frosted dark surfaces, and tactile pressed states.
+ * Calm Monochrome Smoked Mica / Liquid Glass design system (v3.1).
+ * No rainbow gradients, no neon colors, crisp subtle glass borders and clean hierarchy.
  */
 public class GlassUi {
-    public static final int C_BG_TOP    = 0xFF060A13;
-    public static final int C_BG_MID    = 0xFF0D1628;
-    public static final int C_BG_BOT    = 0xFF09101E;
+    public static final int C_BG_TOP     = 0xFF0B0D12;
+    public static final int C_BG_BOT     = 0xFF11141B;
 
-    public static final int C_GLASS_BAR  = 0xD40A1220;
-    public static final int C_GLASS_CARD = 0xC4131E31;
-    public static final int C_GLASS_SUB  = 0xA80B1322;
-    public static final int C_BORDER     = 0x2BFFFFFF;
-    public static final int C_SHEEN      = 0x24FFFFFF;
+    public static final int C_GLASS_BAR  = 0xE00D1017;
+    public static final int C_GLASS_CARD = 0xFF161A22;
+    public static final int C_GLASS_SUB  = 0xFF0F1218;
+    public static final int C_BORDER     = 0x1EFFFFFF;
+    public static final int C_BORDER_SUB = 0x16FFFFFF;
 
-    public static final int C_TEXT       = 0xFFF2F6FC;
-    public static final int C_MUTED      = 0xFF8FA3BE;
-    public static final int C_ACC        = 0xFF5CC8FF;
-    public static final int C_OK         = 0xFF22C55E;
-    public static final int C_WARN       = 0xFFF59E0B;
-    public static final int C_DANGER     = 0xFFEF4444;
-    public static final int C_DARK_TXT   = 0xFF041C2C;
+    public static final int C_TEXT       = 0xFFEEF1F6;
+    public static final int C_MUTED      = 0xFF8D96A5;
+    public static final int C_SUBTLE     = 0xFF636C7C;
+    public static final int C_ACC        = 0xFFE5EAF2; // Frosted silver primary accent
+    public static final int C_OK         = 0xFF6EE7B7; // Understated muted sage (connection status only)
+    public static final int C_WARN       = 0xFFD6DAE2; // Muted neutral slate
+    public static final int C_DANGER     = 0xFFE59A9A; // Muted dusty rose (destructive outline only)
+    public static final int C_DARK_TXT   = 0xFF0E1117;
 
     public static int dp(Context ctx, float v) {
         return Math.round(v * ctx.getResources().getDisplayMetrics().density);
     }
 
     public static Drawable micaBackground() {
-        GradientDrawable base = new GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            new int[]{C_BG_TOP, C_BG_MID, C_BG_BOT}
+        return new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{C_BG_TOP, C_BG_BOT}
         );
-        GradientDrawable glowA = new GradientDrawable();
-        glowA.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        glowA.setGradientCenter(0.15f, 0.08f);
-        glowA.setGradientRadius(680f);
-        glowA.setColors(new int[]{0x2238BDF8, 0x00000000});
-
-        GradientDrawable glowB = new GradientDrawable();
-        glowB.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        glowB.setGradientCenter(0.88f, 0.90f);
-        glowB.setGradientRadius(620f);
-        glowB.setColors(new int[]{0x1A6366F1, 0x00000000});
-
-        return new LayerDrawable(new Drawable[]{base, glowA, glowB});
     }
 
     public static Drawable glassRect(Context ctx, int fill, int radiusDp, int strokeColor, int strokeDp) {
@@ -78,26 +64,22 @@ public class GlassUi {
     }
 
     public static Drawable glassCardBg(Context ctx) {
-        GradientDrawable card = new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0xD0162238, C_GLASS_CARD}
-        );
-        card.setCornerRadius(dp(ctx, 16));
+        GradientDrawable card = new GradientDrawable();
+        card.setColor(C_GLASS_CARD);
+        card.setCornerRadius(dp(ctx, 14));
         card.setStroke(dp(ctx, 1), C_BORDER);
         return card;
     }
 
     public static Drawable tabBg(Context ctx, boolean active) {
-        if (active) {
-            GradientDrawable gd = new GradientDrawable();
-            gd.setColor(0x3338BDF8);
-            gd.setCornerRadius(dp(ctx, 10));
-            gd.setStroke(dp(ctx, 1), 0x8838BDF8);
-            return gd;
-        }
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(Color.TRANSPARENT);
-        gd.setCornerRadius(dp(ctx, 10));
+        gd.setCornerRadius(dp(ctx, 9));
+        if (active) {
+            gd.setColor(0x1EFFFFFF);
+            gd.setStroke(dp(ctx, 1), 0x36FFFFFF);
+        } else {
+            gd.setColor(Color.TRANSPARENT);
+        }
         return gd;
     }
 
@@ -107,16 +89,16 @@ public class GlassUi {
         normal.setCornerRadius(dp(ctx, radiusDp));
         if (stroke != 0) normal.setStroke(dp(ctx, 1), stroke);
 
-        int pressedColor = darken(fill, 0.82f);
+        int pressedColor = darken(fill, 0.78f);
         GradientDrawable pressed = new GradientDrawable();
         pressed.setColor(pressedColor);
         pressed.setCornerRadius(dp(ctx, radiusDp));
-        if (stroke != 0) pressed.setStroke(dp(ctx, 1), 0x55FFFFFF);
+        if (stroke != 0) pressed.setStroke(dp(ctx, 1), 0x44FFFFFF);
 
         GradientDrawable disabled = new GradientDrawable();
-        disabled.setColor(0x441E293B);
+        disabled.setColor(0x281E232D);
         disabled.setCornerRadius(dp(ctx, radiusDp));
-        disabled.setStroke(dp(ctx, 1), 0x18FFFFFF);
+        disabled.setStroke(dp(ctx, 1), 0x12FFFFFF);
 
         StateListDrawable st = new StateListDrawable();
         st.addState(new int[]{-android.R.attr.state_enabled}, disabled);
@@ -152,8 +134,8 @@ public class GlassUi {
         lp.bottomMargin = dp(ctx, 10);
         ll.setLayoutParams(lp);
         if (title != null && !title.isEmpty()) {
-            TextView tv = text(ctx, title, 13.5f, C_ACC, true);
-            tv.setPadding(0, 0, 0, dp(ctx, 6));
+            TextView tv = text(ctx, title, 13.5f, C_TEXT, true);
+            tv.setPadding(0, 0, 0, dp(ctx, 7));
             ll.addView(tv);
         }
         return ll;
@@ -162,10 +144,10 @@ public class GlassUi {
     public static EditText edit(Context ctx, String hint, boolean multi) {
         EditText et = new EditText(ctx);
         et.setHint(hint);
-        et.setHintTextColor(0xFF6B809D);
+        et.setHintTextColor(C_SUBTLE);
         et.setTextColor(C_TEXT);
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        et.setBackground(glassRect(ctx, C_GLASS_SUB, 10, C_BORDER, 1));
+        et.setBackground(glassRect(ctx, C_GLASS_SUB, 10, C_BORDER_SUB, 1));
         et.setPadding(dp(ctx, 11), dp(ctx, 9), dp(ctx, 11), dp(ctx, 9));
         if (multi) {
             et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -188,7 +170,7 @@ public class GlassUi {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11.5f : 12.5f);
         b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         b.setTextColor(fg);
-        b.setBackground(btnBg(ctx, bg, stroke, compact ? 10 : 12));
+        b.setBackground(btnBg(ctx, bg, stroke, compact ? 9 : 11));
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         b.setMinWidth(0);
@@ -197,7 +179,7 @@ public class GlassUi {
         int pv = dp(ctx, compact ? 6 : 8);
         b.setPadding(ph, pv, ph, pv);
         if (icon != null) {
-            Drawable d = GlassIcons.get(ctx, icon, fg, compact ? 14 : 16);
+            Drawable d = GlassIcons.get(ctx, icon, fg, compact ? 13 : 15);
             b.setCompoundDrawables(d, null, null, null);
             b.setCompoundDrawablePadding(dp(ctx, compact ? 4 : 6));
         }
@@ -208,23 +190,23 @@ public class GlassUi {
     }
 
     public static Button primaryBtn(Context ctx, String label, GlassIcons.Kind icon, Runnable onClick) {
-        return button(ctx, label, C_ACC, C_DARK_TXT, 0x44FFFFFF, icon, false, onClick);
-    }
-
-    public static Button successBtn(Context ctx, String label, GlassIcons.Kind icon, Runnable onClick) {
-        return button(ctx, label, C_OK, 0xFF042410, 0x33FFFFFF, icon, false, onClick);
+        return button(ctx, label, C_ACC, C_DARK_TXT, 0x33FFFFFF, icon, false, onClick);
     }
 
     public static Button secondaryBtn(Context ctx, String label, GlassIcons.Kind icon, Runnable onClick) {
-        return button(ctx, label, 0x22FFFFFF, C_TEXT, C_BORDER, icon, false, onClick);
+        return button(ctx, label, 0x14FFFFFF, 0xFFE2E7F0, 0x22FFFFFF, icon, false, onClick);
+    }
+
+    public static Button successBtn(Context ctx, String label, GlassIcons.Kind icon, Runnable onClick) {
+        return button(ctx, label, 0xFF1F2633, 0xFFF2F4F8, 0x2EFFFFFF, icon, false, onClick);
     }
 
     public static Button warnBtn(Context ctx, String label, GlassIcons.Kind icon, Runnable onClick) {
-        return button(ctx, label, C_WARN, 0xFF2B1800, 0x33FFFFFF, icon, false, onClick);
+        return button(ctx, label, 0xFF1F2633, 0xFFF2F4F8, 0x2EFFFFFF, icon, false, onClick);
     }
 
     public static Button dangerBtn(Context ctx, String label, GlassIcons.Kind icon, Runnable onClick) {
-        return button(ctx, label, 0xCCEF4444, 0xFFFFFFFF, 0x33FFFFFF, icon, false, onClick);
+        return button(ctx, label, 0x16FFFFFF, C_DANGER, 0x38D97777, icon, false, onClick);
     }
 
     public static Switch glassSwitch(Context ctx, String label, boolean checked) {
@@ -238,8 +220,8 @@ public class GlassUi {
             new int[]{android.R.attr.state_checked},
             new int[]{}
         };
-        sw.setThumbTintList(new ColorStateList(states, new int[]{C_ACC, 0xFFCBD5E1}));
-        sw.setTrackTintList(new ColorStateList(states, new int[]{0x5538BDF8, 0x33FFFFFF}));
+        sw.setThumbTintList(new ColorStateList(states, new int[]{0xFFEEF1F6, 0xFF8D96A5}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{0x40FFFFFF, 0x18FFFFFF}));
         return sw;
     }
 
@@ -249,15 +231,15 @@ public class GlassUi {
 
         public GlassBar(Context ctx) {
             root = new FrameLayout(ctx);
-            root.setBackground(glassRect(ctx, 0x33FFFFFF, 99, C_BORDER, 1));
+            root.setBackground(glassRect(ctx, 0x18FFFFFF, 99, C_BORDER_SUB, 1));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 7));
-            lp.topMargin = dp(ctx, 4);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 6));
+            lp.topMargin = dp(ctx, 5);
             lp.bottomMargin = dp(ctx, 8);
             root.setLayoutParams(lp);
 
             fill = new View(ctx);
-            fill.setBackground(glassRect(ctx, C_ACC, 99, 0, 0));
+            fill.setBackground(glassRect(ctx, 0xFFCBD5E1, 99, 0, 0));
             root.addView(fill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
@@ -269,8 +251,6 @@ public class GlassUi {
                 ViewGroup.LayoutParams lp = fill.getLayoutParams();
                 lp.width = Math.max(clamped > 0 ? dp(root.getContext(), 6) : 0, (w * clamped) / 100);
                 fill.setLayoutParams(lp);
-                fill.setBackground(glassRect(root.getContext(),
-                    clamped > 85 ? C_WARN : (clamped > 60 ? C_OK : C_ACC), 99, 0, 0));
             });
         }
     }

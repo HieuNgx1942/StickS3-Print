@@ -24,6 +24,7 @@ public class BleManager {
         void onBattery(int pct, boolean charging);
         void onVoiceProgress(int pct);
         void onVoiceStreaming(int bytesReceived, int elapsedMs);
+        void onVoicePartial(byte[] adpcmSnapshot, int sampleRate, int elapsedMs);
         void onVoiceCancelled();
         void onVoiceReceived(short[] pcm, byte[] wavBytes, int sampleRate, int durationMs);
         void onTextProgress(int sentBytes, int totalBytes, int pct);
@@ -105,6 +106,7 @@ public class BleManager {
     private int audioSampleRate = 16000;
     private int audioDurMs = 0;
     private long streamStartMs = 0;
+    private long lastPartialMs = 0;
 
     // Incoming Flash doc list reassembly (TX 0x15 / 0x16)
     private ByteArrayOutputStream docListBuf = null;
@@ -425,6 +427,7 @@ public class BleManager {
             audioSampleRate = readLE32(data, 5);
             audioDurMs = readLE16(data, 9);
             streamStartMs = System.currentTimeMillis();
+            lastPartialMs = 0;
             audioStream = new ByteArrayOutputStream(Math.max(4096, audioExpected));
             if (audioExpected > 0) {
                 mainHandler.post(() -> listener.onVoiceProgress(0));
@@ -440,8 +443,16 @@ public class BleManager {
                 int bytes = audioStream.size();
                 int estMs = (int) (bytes * 2000L / Math.max(1, audioSampleRate));
                 mainHandler.post(() -> listener.onVoiceStreaming(bytes, estMs));
+                long nowMs = System.currentTimeMillis();
+                if (bytes >= 4000 && (nowMs - lastPartialMs) >= 900L) {
+                    lastPartialMs = nowMs;
+                    byte[] snap = audioStream.toByteArray();
+                    int sr = audioSampleRate > 0 ? audioSampleRate : 16000;
+                    mainHandler.post(() -> listener.onVoicePartial(snap, sr, estMs));
+                }
             }
         } else if (cmd == 0x12 && audioStream != null) {
+            lastPartialMs = 0;
             byte[] adpcm = audioStream.toByteArray();
             int sr = audioSampleRate > 0 ? audioSampleRate : 16000;
             int dur = (data.length >= 9)
@@ -451,6 +462,7 @@ public class BleManager {
             ImaAdpcm.DecodedAudio dec = ImaAdpcm.decodeToPcmAndWav(adpcm, sr);
             mainHandler.post(() -> listener.onVoiceReceived(dec.pcm, dec.wav, sr, dur));
         } else if (cmd == 0x14) {
+            lastPartialMs = 0;
             audioStream = null;
             mainHandler.post(listener::onVoiceCancelled);
         } else if (cmd == 0x13 && data.length >= 3) {
@@ -526,14 +538,29 @@ public class BleManager {
 
     public void sendStatus(String status) {
         if (!isConnected() || status == null || status.isEmpty()) return;
-        byte[] sBytes = status.getBytes(StandardCharsets.UTF_8);
-        if (sBytes.length > 140) {
-            sBytes = Arrays.copyOf(sBytes, 140);
-        }
+        byte[] sBytes = trimUtf8Bytes(status, 140);
         byte[] pkt = new byte[1 + sBytes.length];
         pkt[0] = 0x05;
         System.arraycopy(sBytes, 0, pkt, 1, sBytes.length);
         enqueuePacket(pkt, false);
+    }
+
+    public void sendLiveCaption(String caption) {
+        if (!isConnected() || caption == null || caption.trim().isEmpty()) return;
+        byte[] sBytes = trimUtf8Bytes(caption.trim(), 136);
+        byte[] pkt = new byte[1 + sBytes.length];
+        pkt[0] = 0x05;
+        System.arraycopy(sBytes, 0, pkt, 1, sBytes.length);
+        synchronized (txQueue) {
+            // Drop stale queued 0x05 captions so live display always shows the latest words
+            Iterator<byte[]> it = txQueue.iterator();
+            while (it.hasNext()) {
+                byte[] q = it.next();
+                if (q != null && q.length > 0 && q[0] == 0x05) it.remove();
+            }
+            txQueue.add(pkt);
+            if (!txBusy) flushNextLocked();
+        }
     }
 
     public void triggerRemoteMic() {

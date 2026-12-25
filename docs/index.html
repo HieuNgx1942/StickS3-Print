@@ -6,41 +6,35 @@
   <title>StickS3 OTA</title>
   <style>
     :root {
-      --bg1: #060a13;
-      --bg2: #0d1628;
-      --bg3: #09101e;
-      --card: rgba(19, 30, 49, 0.78);
-      --sub: rgba(8, 13, 22, 0.8);
-      --border: rgba(255, 255, 255, 0.14);
-      --text: #f2f6fc;
-      --muted: #8fa3be;
-      --acc: #5cc8ff;
-      --ok: #22c55e;
+      --bg1: #0b0d12;
+      --bg2: #11141b;
+      --card: #161a22;
+      --sub: #0f1218;
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #eef1f6;
+      --muted: #8d96a5;
+      --btn-pri: #e5eaf2;
+      --btn-pri-fg: #0e1117;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       padding: 28px 16px 56px;
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background:
-        radial-gradient(640px 420px at 14% 8%, rgba(56, 189, 248, 0.16), transparent 65%),
-        radial-gradient(600px 420px at 88% 90%, rgba(99, 102, 241, 0.12), transparent 65%),
-        linear-gradient(155deg, var(--bg1), var(--bg2) 52%, var(--bg3)) fixed;
+      background: linear-gradient(180deg, var(--bg1), var(--bg2)) fixed;
       color: var(--text);
       line-height: 1.55;
     }
-    .wrap { max-width: 720px; margin: 0 auto; }
-    h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -0.02em; color: var(--text); }
-    h2 { margin: 0 0 10px; font-size: 15px; color: var(--acc); }
-    .sub { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+    .wrap { max-width: 700px; margin: 0 auto; }
+    h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.02em; color: var(--text); }
+    h2 { margin: 0 0 10px; font-size: 14px; color: var(--text); }
+    .sub { color: var(--muted); margin: 0 0 20px; font-size: 13.5px; }
     .card {
       background: var(--card);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--border);
-      border-radius: 16px;
+      border-radius: 14px;
       padding: 18px 20px;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
     .url-box {
       background: var(--sub);
@@ -48,7 +42,7 @@
       border-radius: 10px;
       padding: 10px 12px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      color: var(--ok);
+      color: var(--text);
       font-size: 13px;
       word-break: break-all;
     }
@@ -59,16 +53,16 @@
       border-radius: 10px;
       text-decoration: none;
       font-weight: 600;
-      font-size: 13.5px;
+      font-size: 13px;
       border: 1px solid rgba(255, 255, 255, 0.14);
     }
-    a.btn-ok { background: var(--ok); color: #042410; }
-    a.btn-acc { background: var(--acc); color: #041c2c; }
-    a.btn-ghost { background: rgba(255, 255, 255, 0.06); color: var(--text); font-size: 13px; padding: 7px 12px; }
-    ol { margin: 6px 0 0; padding-left: 20px; font-size: 13.5px; }
+    a.btn-pri { background: var(--btn-pri); color: var(--btn-pri-fg); }
+    a.btn-ghost { background: rgba(255, 255, 255, 0.06); color: var(--text); font-size: 12.5px; padding: 7px 12px; }
+    ol { margin: 6px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); }
     li { margin-bottom: 5px; }
+    li strong { color: var(--text); }
     .meta { color: var(--muted); font-size: 12.5px; margin-top: 10px; }
-    code { background: rgba(255, 255, 255, 0.08); padding: 1px 5px; border-radius: 5px; font-size: 12px; color: var(--acc); }
+    code { background: rgba(255, 255, 255, 0.07); padding: 1px 5px; border-radius: 5px; font-size: 12px; color: var(--text); }
   </style>
 </head>
 <body>
@@ -80,8 +74,8 @@
       <h2>URL OTA cố định</h2>
       <div class="url-box">https://hieungx1942.github.io/StickS3-Print</div>
       <div class="btn-row">
-        <a class="btn btn-ok" href="https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk">Tải APK mới nhất</a>
-        <a class="btn btn-acc" href="manifest.json">manifest.json</a>
+        <a class="btn btn-pri" href="https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk">Tải APK mới nhất</a>
+        <a class="btn btn-ghost" href="manifest.json">manifest.json</a>
         <a class="btn btn-ghost" href="https://github.com/HieuNgx1942/StickS3-Print/releases/tag/latest">Release</a>
         <a class="btn btn-ghost" href="https://github.com/HieuNgx1942/StickS3-Print">Repo</a>
       </div>
@@ -101,8 +95,8 @@
     <div class="card">
       <h2>Cập nhật nhanh</h2>
       <ol>
-        <li>Cài <code>StickS3Companion.apk</code> (từ bản v2.6 tự trỏ sẵn về URL này).</li>
-        <li>Trong tab <strong>Hệ thống</strong>, bấm <strong>Lưu</strong> ở mục <strong>Phiên AI</strong> trước khi nâng cấp để giữ đăng nhập Google.</li>
+        <li>Cài <code>StickS3Companion.apk</code> (tự trỏ sẵn về URL này).</li>
+        <li>Trong tab <strong>Hệ thống</strong>, mục <strong>Phiên AI</strong> sao lưu trực tiếp DB cookie WebView gốc để giữ đăng nhập Google an toàn.</li>
         <li>Cắm cáp USB-C sang StickS3 rồi bấm <strong>Nạp FW</strong> khi cần cập nhật firmware.</li>
       </ol>
     </div>
