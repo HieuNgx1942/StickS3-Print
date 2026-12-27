@@ -50,6 +50,8 @@ static uint32_t g_lastScrollChangeMs = 0;
 
 static String g_toast;
 static uint32_t g_toastUntilMs = 0;
+static String g_aiStatus;
+static uint32_t g_aiStatusUntilMs = 0;
 
 static int g_batPct = 100;
 static bool g_charging = false;
@@ -99,6 +101,20 @@ static void showToast(const String& msg, uint32_t durMs = 1500) {
   g_dirty = true;
 }
 
+static void setAiStatus(const String& msg, uint32_t durMs = 25000) {
+  g_aiStatus = msg;
+  g_aiStatusUntilMs = millis() + durMs;
+  g_dirty = true;
+}
+
+static void clearAiStatus() {
+  if (g_aiStatus.length() > 0) {
+    g_aiStatus = "";
+    g_aiStatusUntilMs = 0;
+    g_dirty = true;
+  }
+}
+
 static void recreateCanvas() {
   M5.Display.setRotation(g_cfg.rotation);
   int w = M5.Display.width();
@@ -138,6 +154,7 @@ static void relayoutCurrentDoc(bool keepProgress) {
 
 static void showTempContent(const String& title, const String& markdown, bool saveToFlash) {
   wakeScreen();
+  clearAiStatus();
   if (saveToFlash) {
     String fname = Storage::sanitizeName(title);
     if (Storage::writeDoc(fname, markdown)) {
@@ -224,7 +241,7 @@ static void startRecordToPhone(bool fromRemote = false) {
     g_screen = SCR_READER;
     g_dirty = true;
     if (sent) {
-      showToast("Đang chờ ĐT hỏi AI...", 15000);
+      setAiStatus("Chờ AI trả lời...", 30000);
     }
     return;
   }
@@ -257,8 +274,9 @@ static String getMenuLabel(int idx) {
     case 3: return String("Cỡ chữ: ") + FontMgr::getPresetLabel((FontSizePreset)g_cfg.fontPreset);
     case 4: return String("Giao diện: ") + getThemeColors((ThemeId)g_cfg.theme).name;
     case 5: {
-      static const char* briLabels[4] = { "20%", "45%", "70%", "90%" };
-      return String("Độ sáng: ") + briLabels[g_cfg.brightnessIdx % 4];
+      char briBuf[20];
+      snprintf(briBuf, sizeof(briBuf), "Độ sáng: %u%%", (unsigned)getBrightnessPercent(g_cfg.brightnessIdx));
+      return String(briBuf);
     }
     case 6: {
       const char* rotStr = (g_cfg.rotation == 0) ? "Dọc" : (g_cfg.rotation == 3 ? "Ngang 180" : "Ngang");
@@ -319,8 +337,8 @@ static void activateMenuItem(int idx) {
       Storage::saveSettings(g_cfg);
       break;
 
-    case 5: // Độ sáng
-      g_cfg.brightnessIdx = (g_cfg.brightnessIdx + 1) % 4;
+    case 5: // Độ sáng (10%..100% step 10%)
+      g_cfg.brightnessIdx = (g_cfg.brightnessIdx + 1) % 10;
       M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
       Storage::saveSettings(g_cfg);
       break;
@@ -664,7 +682,7 @@ static void performFix(uint8_t mode) {
     openDocument("01_Bai_Van_Mau.md", 0);
     showToast("Đã khôi phục sạch S3!", 2500);
   } else {
-    g_cfg.brightnessIdx = 1;
+    g_cfg.brightnessIdx = 3; // 40% default
     M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
     g_panMode = false;
     g_scrollX = 0;
@@ -703,7 +721,7 @@ void init() {
   if (safeMode) {
     g_cfg.lastDoc = "01_Bai_Van_Mau.md";
     g_cfg.lastScrollY = 0;
-    g_cfg.brightnessIdx = 1;
+    g_cfg.brightnessIdx = 3;
     Storage::saveSettings(g_cfg);
   }
 
@@ -734,7 +752,7 @@ void init() {
   BleLink::setStatusCallback([](const String& status) {
     wakeScreen();
     g_screen = SCR_READER;
-    showToast(status, 12000);
+    setAiStatus(status, 25000);
   });
   BleLink::setFixCallback(performFix);
   BleLink::setOpenDocCallback(openCb);
@@ -849,6 +867,10 @@ void tick() {
     g_toast = "";
     g_dirty = true;
   }
+  if (g_aiStatus.length() > 0 && now >= g_aiStatusUntilMs) {
+    g_aiStatus = "";
+    g_dirty = true;
+  }
 
   if (!g_sleeping) {
     switch (g_screen) {
@@ -888,7 +910,8 @@ void tick() {
       g_sleeping = true;
       g_dimmed = true;
     } else if (!g_dimmed && idle >= AUTO_DIM_MS) {
-      M5.Display.setBrightness(34);
+      uint8_t dimVal = std::min<uint8_t>(26, getBrightnessValue(g_cfg.brightnessIdx));
+      M5.Display.setBrightness(dimVal);
       g_dimmed = true;
     }
   }
@@ -904,7 +927,8 @@ void tick() {
                           WebPortal::isRunning() || BleLink::isConnected(),
                           g_batPct, g_charging,
                           g_panMode,
-                          g_toast.length() ? g_toast.c_str() : nullptr);
+                          g_toast.length() ? g_toast.c_str() : nullptr,
+                          g_aiStatus.length() ? g_aiStatus.c_str() : nullptr);
         break;
       case SCR_MENU:      renderMenu();     break;
       case SCR_DOCS:      renderDocList();  break;

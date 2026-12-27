@@ -191,14 +191,14 @@ void loadSettings(AppSettings& s) {
   s.fontPreset    = p.getUChar("font", FONT_NORMAL);
   s.rotation      = p.getUChar("rot", 1);
   s.theme         = p.getUChar("theme", THEME_DARK);
-  s.brightnessIdx = p.getUChar("bri", 1);
+  s.brightnessIdx = p.getUChar("bri", 3);
   s.showStatusBar = p.getBool("bar", true);
   s.lastDoc       = p.getString("doc", "01_Bai_Van_Mau.md");
   s.lastScrollY   = p.getInt("sy", 0);
   p.end();
   if (s.fontPreset > FONT_LARGE) s.fontPreset = FONT_NORMAL;
   if (s.theme > THEME_BLUE) s.theme = THEME_DARK;
-  if (s.brightnessIdx > 3) s.brightnessIdx = 1;
+  if (s.brightnessIdx > 9) s.brightnessIdx = 3;
   if (s.rotation != 0 && s.rotation != 1 && s.rotation != 3) s.rotation = 1;
   g_lastSaved = s;
   g_hasCachedCfg = true;
@@ -340,7 +340,54 @@ $$A = \begin{pmatrix} a & b \\ c & d \end{pmatrix}, \quad \begin{vmatrix} a & b 
 
 ## 5. Ký hiệu & vector
 $\alpha, \beta, \gamma, \theta, \lambda, \pi, \sigma, \omega, \Omega$
-$\vec{u} + \vec{v}, \overline{AB}, \hat{x}, \forall x \in \mathbb{R}, \exists y \in \mathbb{N}$
+$\overrightarrow{AB} + \vec{v}, \widehat{ABC}, \overline{CD}, \boxed{x = 2}, \forall x \in \mathbb{R}$
+
+## 6. Đồ thị hàm số
+```plot
+title: y = x^3 - 3x
+y = x^3 - 3x
+x: -3..3
+points: (-1,2), (1,-2)
+```
+
+## 7. Bảng biến thiên
+```bbt
+x: -oo | -1 | 1 | +oo
+y': + | 0 | - | 0 | +
+y: -oo | / | 2 | \ | -2 | / | +oo
+```
+
+## 8. Biểu đồ cột
+```chart
+type: bar
+title: Điểm kiểm tra
+data: Toán=9, Lý=8, Hóa=7, Anh=9
+```
+
+## 9. Hình học phẳng & không gian
+```geo
+shape: cn
+title: Hình chữ nhật ABCD
+labels: a=6, b=4
+```
+
+```geo
+shape: hopcn
+title: Hình hộp chữ nhật
+labels: a, b, h
+```
+
+```geo
+shape: chop
+title: Hình chóp S.ABCD
+labels: S, A, B, C, D
+```
+
+```geo
+shape: non
+title: Hình nón
+labels: r, h, l
+```
 )DOC";
 
 static const char SAMPLE_PHYSICS[] PROGMEM = R"DOC(# Vật lý & Hóa học cơ bản

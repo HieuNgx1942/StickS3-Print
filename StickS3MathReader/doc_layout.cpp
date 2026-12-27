@@ -462,6 +462,59 @@ void build(const String& docName, const String& rawUtf8,
       continue;
     }
 
+    // Fenced vector diagram blocks: ```plot, ```graph, ```bbt, ```variation, ```chart, ```geo, ```shape
+    if (trimmed.startsWith("```")) {
+      String lang = trimmed.substring(3);
+      lang.trim();
+      String blockBody;
+      while (pos < len) {
+        size_t bNl = pos;
+        while (bNl < len && s[bNl] != '\n') bNl++;
+        String bLine(s + pos, bNl - pos);
+        pos = (bNl < len) ? (bNl + 1) : len;
+        String bTrim = bLine;
+        bTrim.trim();
+        if (bTrim.startsWith("```")) break;
+        blockBody += bLine;
+        blockBody += '\n';
+      }
+      if (DiagramEngine::isDiagramLang(lang)) {
+        std::unique_ptr<DiagramBox> diag(new DiagramBox());
+        if (DiagramEngine::parse(lang, blockBody, viewportW - PAD_LEFT - PAD_RIGHT, *diag)) {
+          int32_t diagIdx = (int32_t)out.diagramPool.size();
+          int16_t dw = diag->width;
+          int16_t dh = diag->height;
+          out.diagramPool.push_back(std::move(diag));
+          int32_t dx = PAD_LEFT + std::max(0, (viewportW - PAD_LEFT - PAD_RIGHT - dw) / 2);
+
+          uint32_t runStart = (uint32_t)out.runs.size();
+          LayoutRun r;
+          r.kind = RUN_DIAGRAM;
+          r.x = (int16_t)dx;
+          r.width = dw;
+          r.diagramIdx = diagIdx;
+          out.runs.push_back(r);
+
+          LayoutLine ln;
+          ln.y = curY + 2;
+          ln.ascent = dh;
+          ln.descent = 0;
+          ln.height = (int16_t)(dh + 6);
+          ln.width = (int16_t)(dx + dw + PAD_RIGHT);
+          ln.runStart = runStart;
+          ln.runCount = 1;
+          if (ln.width > out.maxLineWidth) out.maxLineWidth = ln.width;
+          curY = ln.y + ln.height;
+          out.lines.push_back(ln);
+          continue;
+        }
+      }
+      if (blockBody.length() > 0) {
+        emitParagraph(out, curY, blockBody, STYLE_QUOTE, FONT_BODY, PAD_LEFT + 4, rightLimit, true, LINE_GAP);
+      }
+      continue;
+    }
+
     if (trimmed.startsWith("$$")) {
       String exprStr = trimmed.substring(2);
       int closeIdx = exprStr.indexOf("$$");
@@ -554,7 +607,8 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
             int32_t scrollY, int32_t scrollX,
             const ThemeColors& theme, bool showStatusBar,
             bool wifiActive, int batteryPct, bool isCharging,
-            bool panModeActive, const char* toastMsg) {
+            bool panModeActive, const char* toastMsg,
+            const char* aiStatusMsg) {
   canvas.fillSprite(theme.bg);
 
   const int topY = showStatusBar ? STATUS_H : 0;
@@ -608,6 +662,8 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
         }
       } else if (r.kind == RUN_MATH && r.mathIdx >= 0 && r.mathIdx < (int32_t)doc.mathPool.size()) {
         MathEngine::draw(canvas, *doc.mathPool[r.mathIdx], rx, baselineY, theme.math, theme.mathDim);
+      } else if (r.kind == RUN_DIAGRAM && r.diagramIdx >= 0 && r.diagramIdx < (int32_t)doc.diagramPool.size()) {
+        DiagramEngine::draw(canvas, *doc.diagramPool[r.diagramIdx], rx, screenY, theme);
       }
     }
   }
@@ -639,7 +695,11 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
     canvas.drawFastHLine(0, STATUS_H - 1, doc.viewportW, theme.rule);
 
     int titleX = 5;
-    if (wifiActive) {
+    bool hasAiStatus = (aiStatusMsg && aiStatusMsg[0]);
+    if (hasAiStatus) {
+      canvas.fillCircle(7, STATUS_H / 2, 2, theme.math);
+      titleX = 13;
+    } else if (wifiActive) {
       canvas.fillCircle(7, STATUS_H / 2, 2, 0x22C55E);
       titleX = 13;
     } else if (panModeActive) {
@@ -673,15 +733,17 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
     uint32_t midCol = panModeActive ? theme.accent : theme.statusFg;
     FontMgr::drawUtf8Px(canvas, midBuf, midX, 11, midCol, 10);
 
-    String title = doc.docName;
-    if (title.endsWith(".md") || title.endsWith(".txt")) {
+    String title = hasAiStatus ? String(aiStatusMsg) : doc.docName;
+    if (!hasAiStatus && (title.endsWith(".md") || title.endsWith(".txt"))) {
       title = title.substring(0, title.lastIndexOf('.'));
     }
     int maxTitleW = std::max<int>(24, midX - titleX - 6);
     while (title.length() > 3 && FontMgr::measureUtf8Px(title.c_str(), 10) > maxTitleW) {
-      title = title.substring(0, title.length() - 1);
+      size_t cut = title.length() - 1;
+      while (cut > 0 && ((uint8_t)title[cut] & 0xC0) == 0x80) cut--;
+      title = title.substring(0, cut);
     }
-    FontMgr::drawUtf8Px(canvas, title.c_str(), titleX, 11, theme.statusFg, 10);
+    FontMgr::drawUtf8Px(canvas, title.c_str(), titleX, 11, hasAiStatus ? theme.math : theme.statusFg, 10);
   }
 
   if (toastMsg && toastMsg[0]) {

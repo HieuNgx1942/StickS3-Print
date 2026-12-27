@@ -54,18 +54,25 @@ static const SymMap SYM_TABLE[] = {
   { "forall",  "∀", false }, { "exists",  "∃", false },
   { "therefore","∴", true }, { "because", "∵", true  },
   // Arrows
-  { "to",             "→", true }, { "rightarrow",     "→", true },
-  { "leftarrow",      "←", true }, { "leftrightarrow", "↔", true },
+  { "to",             "→", true }, { "rightarrow",     "→", true }, { "longrightarrow", "→", true },
+  { "leftarrow",      "←", true }, { "longleftarrow",  "←", true },
+  { "leftrightarrow", "↔", true }, { "longleftrightarrow", "↔", true },
   { "uparrow",        "↑", true }, { "downarrow",      "↓", true },
-  { "Rightarrow",     "⇒", true }, { "implies",        "⇒", true },
-  { "Leftrightarrow", "⇔", true }, { "iff",            "⇔", true },
+  { "nearrow",        "↗", true }, { "searrow",        "↘", true },
+  { "nwarrow",        "↖", true }, { "swarrow",        "↙", true },
+  { "mapsto",         "↦", true },
+  { "Rightarrow",     "⇒", true }, { "implies",        "⇒", true }, { "Longrightarrow", "⇒", true },
+  { "Leftrightarrow", "⇔", true }, { "iff",            "⇔", true }, { "Longleftrightarrow", "⇔", true },
   // Calculus / geometry / misc
   { "infty",    "∞", false }, { "partial",  "∂", false }, { "nabla",    "∇", false },
   { "angle",    "∠", false }, { "perp",     "⊥", true  }, { "parallel", "∥", true  },
+  { "nparallel","∦", true  }, { "setminus", "\\", true },
   { "triangle", "△", false }, { "circ",     "°", false }, { "degree",   "°", false },
   { "prime",    "′", false }, { "dots",     "…", false }, { "ldots",    "…", false },
-  { "cdots",    "…", false }, { "square",   "□", false },
-  { "mid",      "|", true  },
+  { "cdots",    "…", false }, { "square",   "□", false }, { "blacksquare", "■", false },
+  { "mid",      "|", true  }, { "Vert",     "∥", false }, { "|",        "∥", false },
+  { "lfloor",   "⌊", false }, { "rfloor",   "⌋", false },
+  { "lceil",    "⌈", false }, { "rceil",    "⌉", false },
   // Delimiters when used without \left/\right
   { "lbrace",   "{", false }, { "rbrace",   "}", false },
   { "langle",   "(", false }, { "rangle",   ")", false },
@@ -258,17 +265,59 @@ private:
 
   int32_t parseMatrixEnv(const String& envName, int depth) {
     MatrixKind mk = MAT_PLAIN;
-    if (envName == "cases")        mk = MAT_CASES;
-    else if (envName == "pmatrix") mk = MAT_PAREN;
-    else if (envName == "bmatrix") mk = MAT_BRACKET;
-    else if (envName == "vmatrix") mk = MAT_VERT;
+    if (envName == "cases" || envName == "dcases") mk = MAT_CASES;
+    else if (envName == "pmatrix")                 mk = MAT_PAREN;
+    else if (envName == "bmatrix")                 mk = MAT_BRACKET;
+    else if (envName == "Bmatrix")                 mk = MAT_BRACE;
+    else if (envName == "vmatrix")                 mk = MAT_VERT;
+    else if (envName == "Vmatrix")                 mk = MAT_DVERT;
+    else if (envName == "array" || envName == "tabular") mk = MAT_ARRAY;
+
+    // Consume optional column specification for array/tabular (e.g. {c|cc||c})
+    std::vector<uint8_t> colSeps;
+    if (mk == MAT_ARRAY) {
+      skipSpaces();
+      if (!eof() && peek() == '{') {
+        String spec = readRawGroup();
+        uint8_t sepBefore = 0;
+        for (size_t si = 0; si < spec.length(); si++) {
+          char sc = spec[si];
+          if (sc == '|') {
+            if (si + 1 < spec.length() && spec[si + 1] == '|') {
+              sepBefore = 2;
+              si++;
+            } else {
+              sepBefore = 1;
+            }
+          } else if (sc == 'l' || sc == 'c' || sc == 'r' || sc == 'p' || sc == 'm') {
+            colSeps.push_back(sepBefore);
+            sepBefore = 0;
+          }
+        }
+        colSeps.push_back(sepBefore); // trailing border after last col
+      }
+    }
 
     String endTag = "\\end{" + envName + "}";
     std::vector<std::vector<int32_t>> grid;
     std::vector<int32_t> curRow;
+    std::vector<bool> rowHlines;
+    rowHlines.push_back(false);
 
     while (!eof()) {
       skipSpaces();
+      // Consume \hline and \cline{...} cleanly before each cell/row
+      while (startsWith("\\hline") || startsWith("\\cline")) {
+        if (startsWith("\\hline")) {
+          _pos += 6;
+          if (!rowHlines.empty()) rowHlines.back() = true;
+        } else {
+          _pos += 6;
+          (void)readRawGroup();
+          if (!rowHlines.empty()) rowHlines.back() = true;
+        }
+        skipSpaces();
+      }
       if (startsWith(endTag.c_str())) {
         _pos += endTag.length();
         break;
@@ -286,11 +335,17 @@ private:
         _pos += 2;
         grid.push_back(std::move(curRow));
         curRow.clear();
+        rowHlines.push_back(false);
+      } else if (startsWith("\\hline") || startsWith("\\cline")) {
+        continue;
       } else {
         break;
       }
     }
-    if (!curRow.empty()) grid.push_back(std::move(curRow));
+    if (!curRow.empty()) {
+      grid.push_back(std::move(curRow));
+      if (rowHlines.size() <= grid.size()) rowHlines.push_back(false);
+    }
 
     uint16_t maxCols = 0;
     for (auto& r : grid) {
@@ -301,6 +356,11 @@ private:
     _expr.nodes[matId].subKind = (uint8_t)mk;
     _expr.nodes[matId].rows = (uint16_t)grid.size();
     _expr.nodes[matId].cols = maxCols;
+    _expr.nodes[matId].rowHlines = std::move(rowHlines);
+    if (mk == MAT_ARRAY) {
+      while (colSeps.size() < (size_t)maxCols + 1) colSeps.push_back(0);
+      _expr.nodes[matId].colSeps = std::move(colSeps);
+    }
     for (auto& r : grid) {
       for (uint16_t c = 0; c < maxCols; c++) {
         if (c < r.size()) {
@@ -404,19 +464,43 @@ private:
         return opId;
       }
 
-      // Accents & bars
+      // Accents, bars & full-width vector/angle hats
       if (cmd == "overline" || cmd == "underline" || cmd == "vec" ||
-          cmd == "hat" || cmd == "bar" || cmd == "dot") {
+          cmd == "hat" || cmd == "bar" || cmd == "dot" ||
+          cmd == "widehat" || cmd == "overrightarrow" || cmd == "tilde" || cmd == "widetilde" || cmd == "ddot") {
         int32_t innerId = parseSubOrGroup(depth + 1);
         int32_t aId = _expr.addNode(MN_ACCENT);
-        if (cmd == "overline")       _expr.nodes[aId].subKind = ACC_OVERLINE;
-        else if (cmd == "underline") _expr.nodes[aId].subKind = ACC_UNDERLINE;
-        else if (cmd == "vec")       _expr.nodes[aId].subKind = ACC_VEC;
-        else if (cmd == "hat")       _expr.nodes[aId].subKind = ACC_HAT;
-        else if (cmd == "bar")       _expr.nodes[aId].subKind = ACC_BAR;
-        else                         _expr.nodes[aId].subKind = ACC_DOT;
+        if (cmd == "overline")             _expr.nodes[aId].subKind = ACC_OVERLINE;
+        else if (cmd == "underline")       _expr.nodes[aId].subKind = ACC_UNDERLINE;
+        else if (cmd == "vec")             _expr.nodes[aId].subKind = ACC_VEC;
+        else if (cmd == "hat")             _expr.nodes[aId].subKind = ACC_HAT;
+        else if (cmd == "bar")             _expr.nodes[aId].subKind = ACC_BAR;
+        else if (cmd == "widehat")         _expr.nodes[aId].subKind = ACC_WIDEHAT;
+        else if (cmd == "overrightarrow")  _expr.nodes[aId].subKind = ACC_OVERARROW;
+        else if (cmd == "tilde" || cmd == "widetilde") _expr.nodes[aId].subKind = ACC_TILDE;
+        else if (cmd == "ddot")            _expr.nodes[aId].subKind = ACC_DDOT;
+        else                               _expr.nodes[aId].subKind = ACC_DOT;
         _expr.nodes[aId].children.push_back(innerId);
         return aId;
+      }
+
+      // Boxed result: \boxed{...}
+      if (cmd == "boxed" || cmd == "fbox") {
+        int32_t innerId = parseSubOrGroup(depth + 1);
+        int32_t bxId = _expr.addNode(MN_BOXED);
+        _expr.nodes[bxId].children.push_back(innerId);
+        return bxId;
+      }
+
+      // Stacked annotations: \overset{top}{base}, \underset{bot}{base}
+      if (cmd == "overset" || cmd == "underset") {
+        int32_t labelId = parseSubOrGroup(depth + 1);
+        int32_t baseId = parseSubOrGroup(depth + 1);
+        int32_t ouId = _expr.addNode(MN_OVERUNDER);
+        _expr.nodes[ouId].a = baseId;
+        if (cmd == "overset") _expr.nodes[ouId].c = labelId;
+        else                  _expr.nodes[ouId].b = labelId;
+        return ouId;
       }
 
       // Text / font wrappers
@@ -807,6 +891,39 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
       break;
     }
 
+    case MN_BOXED: {
+      int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
+      layoutNode(expr, innerId, lvl, display);
+      const MathNode& inner = expr.nodes[innerId];
+      n.width = (int16_t)(inner.width + 8);
+      n.ascent = (int16_t)(inner.ascent + 4);
+      n.descent = (int16_t)(inner.descent + 4);
+      break;
+    }
+
+    case MN_OVERUNDER: {
+      layoutNode(expr, n.a, lvl, display);
+      const MathNode& base = expr.nodes[n.a];
+      FontLevel scLvl = stepDown(lvl);
+      int w = base.width;
+      int a = base.ascent;
+      int d = base.descent;
+      if (n.c >= 0) {
+        layoutNode(expr, n.c, scLvl, false);
+        w = std::max(w, (int)expr.nodes[n.c].width);
+        a = base.ascent + 2 + expr.nodes[n.c].ascent + expr.nodes[n.c].descent;
+      }
+      if (n.b >= 0) {
+        layoutNode(expr, n.b, scLvl, false);
+        w = std::max(w, (int)expr.nodes[n.b].width);
+        d = base.descent + 2 + expr.nodes[n.b].ascent + expr.nodes[n.b].descent;
+      }
+      n.width = (int16_t)(w + 2);
+      n.ascent = (int16_t)a;
+      n.descent = (int16_t)d;
+      break;
+    }
+
     case MN_MATRIX: {
       MatrixKind mk = (MatrixKind)n.subKind;
       FontLevel cellLvl = (n.rows >= 2 && lvl == FONT_BODY) ? FONT_SCRIPT : lvl;
@@ -825,8 +942,8 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
         }
       }
 
-      int colGap = 8;
-      int rowGap = 3;
+      int colGap = (mk == MAT_ARRAY) ? 10 : 8;
+      int rowGap = (mk == MAT_ARRAY) ? 5 : 3;
       int innerW = 0;
       for (uint16_t c = 0; c < n.cols; c++) {
         innerW += n.colWidths[c];
@@ -840,7 +957,9 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
 
       int lw = 0, rw = 0;
       if (mk == MAT_CASES) { lw = 7; rw = 1; }
-      else if (mk == MAT_PAREN || mk == MAT_BRACKET || mk == MAT_VERT) { lw = 6; rw = 6; }
+      else if (mk == MAT_PAREN || mk == MAT_BRACKET || mk == MAT_VERT || mk == MAT_BRACE) { lw = 6; rw = 6; }
+      else if (mk == MAT_DVERT) { lw = 8; rw = 8; }
+      else if (mk == MAT_ARRAY) { lw = 4; rw = 4; }
 
       n.width = (int16_t)(lw + innerW + rw + 2);
       n.ascent = (int16_t)(axis + (totalH + 1) / 2);
@@ -1203,21 +1322,67 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
         case ACC_BAR:
           cv.drawFastHLine(ix, topY, std::max<int32_t>(3, inner.width), fg);
           break;
-        case ACC_VEC: {
-          int32_t len = std::max<int32_t>(5, inner.width);
+        case ACC_VEC:
+        case ACC_OVERARROW: {
+          int32_t len = std::max<int32_t>(ak == ACC_OVERARROW ? 8 : 5, inner.width + (ak == ACC_OVERARROW ? 2 : 0));
           int32_t vx = ix + (inner.width - len) / 2;
           cv.drawFastHLine(vx, topY, len, fg);
           cv.drawPixel(vx + len - 2, topY - 1, fg);
           cv.drawPixel(vx + len - 2, topY + 1, fg);
+          if (ak == ACC_OVERARROW) {
+            cv.drawPixel(vx + len - 3, topY - 2, fg);
+            cv.drawPixel(vx + len - 3, topY + 2, fg);
+          }
           break;
         }
         case ACC_HAT:
           cv.drawLine(cx - 3, topY + 1, cx, topY - 2, fg);
           cv.drawLine(cx, topY - 2, cx + 3, topY + 1, fg);
           break;
+        case ACC_WIDEHAT: {
+          int32_t half = std::max<int32_t>(4, inner.width / 2);
+          cv.drawLine(cx - half, topY + 1, cx, topY - 2, fg);
+          cv.drawLine(cx, topY - 2, cx + half, topY + 1, fg);
+          break;
+        }
+        case ACC_TILDE: {
+          int32_t half = std::max<int32_t>(4, inner.width / 2);
+          cv.drawLine(cx - half, topY + 1, cx - half / 2, topY - 1, fg);
+          cv.drawLine(cx - half / 2, topY - 1, cx + half / 2, topY + 1, fg);
+          cv.drawLine(cx + half / 2, topY + 1, cx + half, topY - 1, fg);
+          break;
+        }
         case ACC_DOT:
           cv.fillRect(cx, topY - 1, 2, 2, fg);
           break;
+        case ACC_DDOT:
+          cv.fillRect(cx - 3, topY - 1, 2, 2, fg);
+          cv.fillRect(cx + 1, topY - 1, 2, 2, fg);
+          break;
+      }
+      break;
+    }
+
+    case MN_BOXED: {
+      int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
+      int32_t topY = baselineY - n.ascent;
+      int32_t boxH = n.ascent + n.descent;
+      cv.drawRoundRect(x, topY, n.width, boxH, 3, fg);
+      drawNode(cv, expr, innerId, x + 4, baselineY, fg, dim);
+      break;
+    }
+
+    case MN_OVERUNDER: {
+      const MathNode& base = expr.nodes[n.a];
+      int32_t bx = x + (n.width - base.width) / 2;
+      drawNode(cv, expr, n.a, bx, baselineY, fg, dim);
+      if (n.c >= 0) {
+        const MathNode& top = expr.nodes[n.c];
+        drawNode(cv, expr, n.c, x + (n.width - top.width) / 2, baselineY - base.ascent - 2 - top.descent, fg, dim);
+      }
+      if (n.b >= 0) {
+        const MathNode& bot = expr.nodes[n.b];
+        drawNode(cv, expr, n.b, x + (n.width - bot.width) / 2, baselineY + base.descent + 2 + bot.ascent, fg, dim);
       }
       break;
     }
@@ -1226,7 +1391,9 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
       MatrixKind mk = (MatrixKind)n.subKind;
       int lw = 0, rw = 0;
       if (mk == MAT_CASES) { lw = 7; rw = 1; }
-      else if (mk == MAT_PAREN || mk == MAT_BRACKET || mk == MAT_VERT) { lw = 6; rw = 6; }
+      else if (mk == MAT_PAREN || mk == MAT_BRACKET || mk == MAT_VERT || mk == MAT_BRACE) { lw = 6; rw = 6; }
+      else if (mk == MAT_DVERT) { lw = 8; rw = 8; }
+      else if (mk == MAT_ARRAY) { lw = 4; rw = 4; }
       int32_t topY = baselineY - n.ascent;
       int32_t botY = baselineY + n.descent;
       if (mk == MAT_CASES) {
@@ -1237,15 +1404,45 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
       } else if (mk == MAT_BRACKET) {
         drawScaledDelim(cv, '[', x, topY, botY, 5, fg);
         drawScaledDelim(cv, ']', x + n.width - 5, topY, botY, 5, fg);
+      } else if (mk == MAT_BRACE) {
+        drawScaledDelim(cv, '{', x, topY, botY, 5, fg);
+        drawScaledDelim(cv, '}', x + n.width - 5, topY, botY, 5, fg);
       } else if (mk == MAT_VERT) {
         drawScaledDelim(cv, '|', x, topY, botY, 5, fg);
         drawScaledDelim(cv, '|', x + n.width - 5, topY, botY, 5, fg);
+      } else if (mk == MAT_DVERT) {
+        drawScaledDelim(cv, '|', x, topY, botY, 3, fg);
+        drawScaledDelim(cv, '|', x + 3, topY, botY, 3, fg);
+        drawScaledDelim(cv, '|', x + n.width - 6, topY, botY, 3, fg);
+        drawScaledDelim(cv, '|', x + n.width - 3, topY, botY, 3, fg);
       }
 
-      int colGap = 8;
-      int rowGap = 3;
+      int colGap = (mk == MAT_ARRAY) ? 10 : 8;
+      int rowGap = (mk == MAT_ARRAY) ? 5 : 3;
+
+      // Vertical array dividers (|, ||)
+      if (mk == MAT_ARRAY && n.colSeps.size() >= (size_t)n.cols + 1) {
+        int32_t vx = x + lw + 1;
+        for (uint16_t c = 0; c <= n.cols; c++) {
+          uint8_t sep = n.colSeps[c];
+          if (sep > 0) {
+            int32_t lineX = (c == 0) ? (x + 2) : (c == n.cols ? (x + n.width - 3) : (vx - colGap / 2));
+            if (sep == 1) {
+              cv.drawFastVLine(lineX, topY, botY - topY + 1, dim);
+            } else {
+              cv.drawFastVLine(lineX - 1, topY, botY - topY + 1, fg);
+              cv.drawFastVLine(lineX + 1, topY, botY - topY + 1, fg);
+            }
+          }
+          if (c < n.cols) vx += n.colWidths[c] + colGap;
+        }
+      }
+
       int32_t ry = topY;
       for (uint16_t r = 0; r < n.rows; r++) {
+        if (mk == MAT_ARRAY && r < n.rowHlines.size() && n.rowHlines[r]) {
+          cv.drawFastHLine(x + 1, ry - 2, n.width - 2, dim);
+        }
         int32_t rowBase = ry + n.rowAscents[r];
         int32_t cx = x + lw + 1;
         for (uint16_t c = 0; c < n.cols; c++) {
@@ -1256,6 +1453,9 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
           cx += n.colWidths[c] + colGap;
         }
         ry += n.rowAscents[r] + n.rowDescents[r] + rowGap;
+      }
+      if (mk == MAT_ARRAY && n.rows < n.rowHlines.size() && n.rowHlines[n.rows]) {
+        cv.drawFastHLine(x + 1, botY, n.width - 2, dim);
       }
       break;
     }

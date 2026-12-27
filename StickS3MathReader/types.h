@@ -97,15 +97,20 @@ struct AppSettings {
   uint8_t fontPreset    = FONT_NORMAL;
   uint8_t rotation      = 1;     // 1 = landscape 240x135, 0 = portrait 135x240, 3 = landscape 180
   uint8_t theme         = THEME_DARK;
-  uint8_t brightnessIdx = 1;     // 0=20%, 1=45% (mặc định mát & tiết kiệm pin), 2=70%, 3=90%
+  uint8_t brightnessIdx = 3;     // 0..9 -> 10%..100% (default 3 = 40% cool & readable)
   bool    showStatusBar = true;
   String  lastDoc       = "01_Bai_Van_Mau.md";
   int32_t lastScrollY   = 0;
 };
 
+static inline uint8_t getBrightnessPercent(uint8_t idx) {
+  return (uint8_t)(((idx % 10) + 1) * 10);
+}
+
 static inline uint8_t getBrightnessValue(uint8_t idx) {
-  static const uint8_t vals[4] = { 52, 112, 172, 228 }; // Balanced readability, heat & LED lifetime
-  return vals[idx % 4];
+  // 10%..100% mapped smoothly onto 8-bit PWM backlight (26..255)
+  static const uint8_t vals[10] = { 26, 51, 77, 102, 128, 153, 179, 204, 230, 255 };
+  return vals[idx % 10];
 }
 
 struct PhoneLinkConfig {

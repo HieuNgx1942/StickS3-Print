@@ -141,6 +141,26 @@
     if (shouldSkipElement(el)) return '';
     var tag = el.tagName.toLowerCase();
     if (tag === 'table') return tableToMarkdown(el);
+    // Preserve fenced diagram blocks (plot, graph, bbt, variation, chart, geo, shape)
+    if (tag === 'code-block' || tag === 'pre') {
+      var codeEl = el.querySelector('code') || el;
+      var cls = ((codeEl.className || '') + ' ' + (el.className || '')).toLowerCase();
+      var hdrEl = el.querySelector('.code-block-decoration, .header, [data-test-id="code-block-header"]');
+      var hdrTxt = hdrEl ? (hdrEl.textContent || '').trim().toLowerCase() : '';
+      var langMatch = cls.match(/language-(plot|graph|bbt|variation|chart|geo|shape)\b/);
+      var lang = langMatch ? langMatch[1] : '';
+      if (!lang) {
+        var hTok = hdrTxt.split(/\s+/)[0];
+        if (hTok === 'plot' || hTok === 'graph' || hTok === 'bbt' || hTok === 'variation' ||
+            hTok === 'chart' || hTok === 'geo' || hTok === 'shape') {
+          lang = hTok;
+        }
+      }
+      if (lang) {
+        var rawCode = (codeEl.textContent || '').trim();
+        return '\n```' + lang + '\n' + rawCode + '\n```\n\n';
+      }
+    }
     if (el.classList && (el.classList.contains('katex-display') || el.hasAttribute('data-math-display'))) {
       var ann = el.querySelector('annotation[encoding="application/x-tex"]');
       if (ann) return '\n$$' + ann.textContent.trim() + '$$\n';
@@ -171,20 +191,66 @@
     return inner;
   }
 
-  // Priority-ordered top-level containers to avoid nested duplicate matches
+  // Keep only innermost leaf assistant response turns (never concatenate prior answers!)
+  function filterLeafElements(nodeList) {
+    var arr = [];
+    for (var i = 0; i < nodeList.length; i++) {
+      var el = nodeList[i];
+      if (!el || !el.textContent || !el.textContent.trim()) continue;
+      arr.push(el);
+    }
+    var leaves = [];
+    for (var j = 0; j < arr.length; j++) {
+      var candidate = arr[j];
+      var hasChildMatch = false;
+      for (var k = 0; k < arr.length; k++) {
+        if (j !== k && candidate.contains(arr[k])) {
+          hasChildMatch = true;
+          break;
+        }
+      }
+      if (!hasChildMatch) leaves.push(candidate);
+    }
+    return leaves;
+  }
+
   function getResponseBlocks() {
     var groups = [
+      'model-response message-content .markdown',
       'model-response message-content',
+      'model-response .model-response-text',
+      '[data-message-author-role="assistant"] .markdown',
       '[data-message-author-role="assistant"]',
       '[data-testid*="assistant-message"], .duckai-assistant-message',
-      'message-content, .model-response-text, [data-message-author-role="model"]',
-      '.prose, .markdown'
+      'message-content, .model-response-text, [data-message-author-role="model"]'
     ];
     for (var i = 0; i < groups.length; i++) {
       var list = document.querySelectorAll(groups[i]);
-      if (list && list.length) return list;
+      if (list && list.length) {
+        var leaves = filterLeafElements(list);
+        if (leaves.length) return leaves;
+      }
     }
     return [];
+  }
+
+  // Defensive prefix stripping: if a host container ever merges previous text, return ONLY the newest answer
+  function stripPreviousPrefix(currentText, prevText) {
+    var cur = String(currentText || '').trim();
+    var prev = String(prevText || '').trim();
+    if (!cur || !prev) return cur;
+    if (cur === prev) return '';
+    if (cur.indexOf(prev) === 0 && cur.length > prev.length) {
+      return cur.slice(prev.length).trim();
+    }
+    if (prev.length > 80) {
+      var tail = prev.slice(-80);
+      var idx = cur.indexOf(tail);
+      if (idx >= 0 && idx + tail.length < cur.length) {
+        return cur.slice(idx + tail.length).trim();
+      }
+    }
+    return cur;
   }
 
   function extractBlock(el) {
@@ -327,7 +393,7 @@
     step();
   }
 
-  function watchResponse(prevCount, prevLastText, title, cfg) {
+  function watchResponse(prevCount, prevLastText, prevLastEl, title, cfg) {
     cancelWatch();
     var pollMs = (cfg && cfg.pollIntervalMs) ? cfg.pollIntervalMs : 450;
     var maxWait = (cfg && cfg.maxWaitMs) ? cfg.maxWaitMs : 90000;
@@ -340,7 +406,7 @@
     var stableCount = 0;
     var forceCount = 0;
 
-    bridgeStatus('Đang chờ AI trả lời...');
+    bridgeStatus('Chờ AI trả lời...');
 
     activeTimer = setInterval(function() {
       var elapsed = Date.now() - start;
@@ -350,8 +416,11 @@
       }
       var blocks = getResponseBlocks();
       var count = blocks.length;
-      var currentText = count ? extractBlock(blocks[count - 1]) : '';
-      var hasNew = (count > prevCount) || (currentText && currentText !== prevLastText);
+      var lastEl = count ? blocks[count - 1] : null;
+      var rawLast = lastEl ? extractBlock(lastEl) : '';
+      var isNewNode = (lastEl && lastEl !== prevLastEl);
+      var currentText = isNewNode ? rawLast : stripPreviousPrefix(rawLast, prevLastText);
+      var hasNew = (count > prevCount || isNewNode || (rawLast && rawLast !== prevLastText)) && currentText.length > 0;
       var gen = isGenerating();
 
       if (hasNew && currentText.length > 0) {
@@ -391,18 +460,25 @@
     }, pollMs);
   }
 
-  // Always-on background observer: auto-sends ANY new AI reply (even manual chat!) straight to StickS3
+  // Always-on background observer: auto-sends ONLY the newest single AI reply straight to StickS3
+  var obsLastEl = null;
   function startAutoObserver() {
     if (observerTimer) clearInterval(observerTimer);
-    if (!lastSentText) {
-      lastSentText = extractLatest();
+    var initBlocks = getResponseBlocks();
+    if (initBlocks.length) {
+      obsLastEl = initBlocks[initBlocks.length - 1];
+      lastSentText = extractBlock(obsLastEl);
+      obsLastSeen = lastSentText;
     }
     observerTimer = setInterval(function() {
       if (!autoPushEnabled || activeTimer) return;
       if (isLoginGate()) return;
       var blocks = getResponseBlocks();
       if (!blocks || !blocks.length) return;
-      var currentText = extractBlock(blocks[blocks.length - 1]);
+      var curEl = blocks[blocks.length - 1];
+      var rawText = extractBlock(curEl);
+      if (!rawText || rawText.length < 2) return;
+      var currentText = (curEl !== obsLastEl) ? rawText : stripPreviousPrefix(rawText, lastSentText);
       if (!currentText || currentText.length < 2 || currentText === lastSentText) {
         obsStableCount = 0;
         return;
@@ -412,7 +488,9 @@
         var gen = isGenerating();
         if ((!gen && obsStableCount >= 3) || obsStableCount >= 7) {
           obsStableCount = 0;
-          bridgeDone('AI_Auto', currentText);
+          obsLastEl = curEl;
+          lastSentText = rawText;
+          bridgeDone('AI', currentText);
         }
       } else {
         obsLastSeen = currentText;
@@ -442,14 +520,15 @@
     }
     var blocks = getResponseBlocks();
     var prevCount = blocks.length;
-    var prevLastText = prevCount ? extractBlock(blocks[prevCount - 1]) : '';
+    var prevLastEl = prevCount ? blocks[prevCount - 1] : null;
+    var prevLastText = prevLastEl ? extractBlock(prevLastEl) : '';
     var prompt = ((cfg && cfg.textPromptPrefix) ? cfg.textPromptPrefix : '') + question;
 
-    bridgeStatus('Đang gửi câu hỏi AI...');
+    bridgeStatus('Đang gửi AI...');
     setEditorText(ed, prompt);
     setTimeout(function() {
       clickSendWithRetry(ed, 15, function() {
-        watchResponse(prevCount, prevLastText, 'AI_Web', cfg);
+        watchResponse(prevCount, prevLastText, prevLastEl, 'AI', cfg);
       });
     }, 200);
     return 'ok';
@@ -482,18 +561,19 @@
 
     var blocks = getResponseBlocks();
     var prevCount = blocks.length;
-    var prevLastText = prevCount ? extractBlock(blocks[prevCount - 1]) : '';
+    var prevLastEl = prevCount ? blocks[prevCount - 1] : null;
+    var prevLastText = prevLastEl ? extractBlock(prevLastEl) : '';
 
-    bridgeStatus('Đang dán nội dung file vào AI...');
+    bridgeStatus('Đang gửi tệp AI...');
     setEditorText(ed, prompt);
     if (autoSend) {
       setTimeout(function() {
         clickSendWithRetry(ed, 15, function() {
-          watchResponse(prevCount, prevLastText, fileName || 'AI_File', cfg);
+          watchResponse(prevCount, prevLastText, prevLastEl, fileName || 'AI_File', cfg);
         });
       }, 250);
     } else {
-      bridgeStatus('Đã dán file vào ô chat AI!');
+      bridgeStatus('Đã dán tệp vào AI');
     }
     return 'ok';
   }
@@ -553,10 +633,11 @@
     }
     var blocks = getResponseBlocks();
     var prevCount = blocks.length;
-    var prevLastText = prevCount ? extractBlock(blocks[prevCount - 1]) : '';
+    var prevLastEl = prevCount ? blocks[prevCount - 1] : null;
+    var prevLastText = prevLastEl ? extractBlock(prevLastEl) : '';
     var audioPrompt = (cfg && cfg.audioPrompt) ? cfg.audioPrompt : 'Nghe file ghi âm và trả lời súc tích bằng tiếng Việt.';
 
-    bridgeStatus('Đang đính kèm file ghi âm...');
+    bridgeStatus('Đang gửi ghi âm AI...');
 
     var injected = false;
     try {
@@ -615,13 +696,13 @@
         if (btn && (!uploading || elapsed > 6000) && elapsed >= 1200) {
           clearInterval(sendTimer);
           btn.click();
-          watchResponse(prevCount, prevLastText, 'Gemini_Voice', cfg);
+          watchResponse(prevCount, prevLastText, prevLastEl, 'Gemini_Voice', cfg);
           return;
         }
         if (elapsed > 12000) {
           clearInterval(sendTimer);
           clickSendWithRetry(ed, 5, function() {
-            watchResponse(prevCount, prevLastText, 'Gemini_Voice', cfg);
+            watchResponse(prevCount, prevLastText, prevLastEl, 'Gemini_Voice', cfg);
           });
         }
       }, 450);
@@ -636,7 +717,7 @@
   }
 
   window.__sticks3 = {
-    version: 4,
+    version: 5,
     extractLatest: extractLatest,
     askText: askText,
     sendFileAsText: sendFileAsText,

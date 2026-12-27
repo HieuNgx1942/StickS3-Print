@@ -6,6 +6,7 @@
 #include <esp_heap_caps.h>
 #include "types.h"
 #include "math_engine.h"
+#include "diagram_engine.h"
 
 // Allocator targeting StickS3's 8 MB OPI PSRAM so massive essays never touch internal DRAM!
 template <typename T>
@@ -38,6 +39,7 @@ enum RunKind : uint8_t {
   RUN_TEXT = 0,
   RUN_MATH,
   RUN_HRULE,
+  RUN_DIAGRAM,
 };
 
 enum RunStyle : uint8_t {
@@ -57,7 +59,8 @@ struct LayoutRun {
   int16_t width    = 0;
   uint32_t textOff = 0;
   uint16_t textLen = 0;
-  int32_t mathIdx  = -1; // index into DocumentLayout::mathPool
+  int32_t mathIdx    = -1; // index into DocumentLayout::mathPool
+  int32_t diagramIdx = -1; // index into DocumentLayout::diagramPool
 };
 
 struct LayoutLine {
@@ -78,6 +81,7 @@ struct DocumentLayout {
   std::vector<LayoutRun, PsramAllocator<LayoutRun>> runs;
   std::vector<char, PsramAllocator<char>> textArena;
   std::vector<std::unique_ptr<MathExpr>> mathPool;
+  std::vector<std::unique_ptr<DiagramBox>> diagramPool;
   int32_t totalHeight = 0;
   int16_t maxLineWidth = 0;
   int16_t viewportW   = 240;
@@ -99,6 +103,7 @@ struct DocumentLayout {
     runs.clear();
     textArena.clear();
     mathPool.clear();
+    diagramPool.clear();
     totalHeight = 0;
     maxLineWidth = 0;
     hasWideMath = false;
@@ -117,7 +122,8 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
             int32_t scrollY, int32_t scrollX,
             const ThemeColors& theme, bool showStatusBar,
             bool wifiActive, int batteryPct, bool isCharging,
-            bool panModeActive, const char* toastMsg = nullptr);
+            bool panModeActive, const char* toastMsg = nullptr,
+            const char* aiStatusMsg = nullptr);
 
 // Return max allowed scrollY / scrollX
 int32_t maxScrollY(const DocumentLayout& doc);

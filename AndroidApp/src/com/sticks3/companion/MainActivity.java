@@ -157,6 +157,29 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private volatile boolean voiceStreamingActive = false;
     private final AtomicBoolean partialSttBusy = new AtomicBoolean(false);
     private String lastSentCaption = "";
+    private int lastBatPct = -1;
+    private boolean lastBatCharging = false;
+
+    private void setTopAiStatus(String msg) {
+        if (tvStatus == null || msg == null || msg.isEmpty()) return;
+        tvStatus.setText(msg);
+        tvStatus.setTextColor(GlassUi.C_TEXT);
+    }
+
+    private void restoreTopConnStatus() {
+        if (tvStatus == null) return;
+        if (ble != null && ble.isConnected()) {
+            if (lastBatPct >= 0) {
+                tvStatus.setText("Đã nối • Pin " + lastBatPct + "%" + (lastBatCharging ? " (sạc)" : ""));
+            } else {
+                tvStatus.setText("Đã kết nối StickS3");
+            }
+            tvStatus.setTextColor(GlassUi.C_OK);
+        } else {
+            tvStatus.setText("Chưa kết nối");
+            tvStatus.setTextColor(GlassUi.C_MUTED);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -1339,8 +1362,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
         }
         pendingAutoUploadUri = null;
         switchTab(0);
+        setTopAiStatus("Đang gửi tệp AI...");
         tvWebInfo.setText("Đang gửi tệp vào AI...");
-        ble.sendStatus("Đang gửi tệp...");
+        ble.sendStatus("Đang gửi tệp AI...");
         ensureBridgeThen(() -> {
             String js = "window.__sticks3.sendFileAsText(" + JSONObject.quote(fileName) + "," +
                 JSONObject.quote(md) + ",true," + hotConfig.toString() + ")";
@@ -1352,8 +1376,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
         pendingAutoUploadUri = null;
         switchTab(0);
         String qShort = question.length() > 24 ? question.substring(0, 24) + "..." : question;
+        setTopAiStatus("Đang gửi AI...");
         tvWebInfo.setText("Hỏi AI: " + qShort);
-        ble.sendStatus("Hỏi AI: " + qShort);
+        ble.sendStatus("Đang gửi AI...");
         ensureBridgeThen(() -> {
             String js = "window.__sticks3.askText(" + JSONObject.quote(question) + "," + hotConfig.toString() + ")";
             webView.evaluateJavascript(js, null);
@@ -1367,8 +1392,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
         }
         lastRecognizedQuery = "";
         switchTab(0);
+        setTopAiStatus("Đang gửi ghi âm AI...");
         tvWebInfo.setText("Đang gửi WAV lên Gemini...");
-        ble.sendStatus("Đang gửi WAV...");
+        ble.sendStatus("Đang gửi ghi âm AI...");
         pendingAutoUploadUri = Uri.fromFile(wavFile);
         new Thread(() -> {
             try {
@@ -1393,6 +1419,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
         @JavascriptInterface
         public void onGeminiStatus(String msg) {
             runOnUiThread(() -> {
+                setTopAiStatus(msg);
                 tvWebInfo.setText(msg);
                 ble.sendStatus(msg);
             });
@@ -1421,8 +1448,10 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 pendingAutoUploadUri = null;
                 releaseWakeLock();
                 tvWebInfo.setText("Lỗi AI: " + err);
+                setTopAiStatus("Lỗi AI");
                 ble.sendStatus("Lỗi AI");
                 toast(err);
+                mainHandler.postDelayed(MainActivity.this::restoreTopConnStatus, 2000);
             });
         }
 
@@ -1709,6 +1738,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
     @Override
     public void onBattery(int pct, boolean charging) {
+        lastBatPct = pct;
+        lastBatCharging = charging;
         tvStatus.setText("Đã nối • Pin " + pct + "%" + (charging ? " (sạc)" : ""));
         tvStatus.setTextColor(GlassUi.C_OK);
     }
@@ -1874,8 +1905,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
     @Override
     public void onTextProgress(int sentBytes, int totalBytes, int pct) {
-        String s = String.format(Locale.ROOT, "Đang gửi BLE: %d%% (%.1f/%.1f KB)",
+        String s = String.format(Locale.ROOT, "Đang gửi S3: %d%% (%.1f/%.1f KB)",
             pct, sentBytes / 1024.0, totalBytes / 1024.0);
+        setTopAiStatus("Đang gửi S3: " + pct + "%");
         if (tvDocFile != null) tvDocFile.setText(s);
         if (tvWebInfo != null) tvWebInfo.setText(s);
     }
@@ -1884,9 +1916,11 @@ public class MainActivity extends Activity implements BleManager.Listener {
     public void onTextSent(boolean ok, String info) {
         RemoteDebugBridge.log("TX " + (ok ? "OK" : "FAIL") + ": " + info);
         toast(info);
+        setTopAiStatus(ok ? "Đã gửi S3" : "Lỗi gửi S3");
         if (tvDocFile != null) tvDocFile.setText(info);
         if (tvWebInfo != null) tvWebInfo.setText(info);
         if (tvSearchStatus != null) tvSearchStatus.setText(info);
+        mainHandler.postDelayed(this::restoreTopConnStatus, 1500);
         if (ok && pendingSaveDocRefresh) {
             pendingSaveDocRefresh = false;
             mainHandler.postDelayed(this::refreshS3DocList, 600);

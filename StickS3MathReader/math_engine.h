@@ -15,7 +15,9 @@ enum MathNodeKind : uint8_t {
   MN_DELIM,         // auto-scaling \left ... \right : children = [inner], text = left/right char codes
   MN_ACCENT,        // \overline, \underline, \vec, \hat, \bar, \dot : children = [inner]
   MN_BINOM,         // \binom{n}{k} : children = [n, k]
-  MN_MATRIX,        // cases, pmatrix, bmatrix, vmatrix : cells stored row-major
+  MN_MATRIX,        // cases, pmatrix, bmatrix, vmatrix, array : cells stored row-major
+  MN_BOXED,         // \boxed{...} : children = [inner]
+  MN_OVERUNDER,     // \overset{top}{base} / \underset{bot}{base} : a = base, b = bot, c = top
 };
 
 enum BigOpKind : uint8_t {
@@ -32,6 +34,10 @@ enum AccentKind : uint8_t {
   ACC_HAT,
   ACC_BAR,
   ACC_DOT,
+  ACC_WIDEHAT,
+  ACC_OVERARROW,
+  ACC_TILDE,
+  ACC_DDOT,
 };
 
 enum MatrixKind : uint8_t {
@@ -40,6 +46,9 @@ enum MatrixKind : uint8_t {
   MAT_BRACKET,
   MAT_VERT,
   MAT_PLAIN,
+  MAT_ARRAY,
+  MAT_BRACE,
+  MAT_DVERT,
 };
 
 struct MathNode {
@@ -72,10 +81,12 @@ struct MathNode {
   FontLevel level = FONT_BODY;
   bool display    = false;
 
-  // Cached sub-layout offsets for matrix columns/rows
+  // Cached sub-layout offsets for matrix columns/rows & array borders
   std::vector<int16_t> colWidths;
   std::vector<int16_t> rowAscents;
   std::vector<int16_t> rowDescents;
+  std::vector<uint8_t> colSeps;   // size cols+1: 0=none, 1='|', 2='||'
+  std::vector<bool>    rowHlines; // size rows+1: horizontal rule before row r (and after last row)
 };
 
 struct MathExpr {
