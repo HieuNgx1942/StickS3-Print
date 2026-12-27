@@ -31,6 +31,7 @@ struct DiagramBox {
   // DIAG_PLOT
   String expr1;
   String expr2;
+  String expr3;
   float xMin = -5.0f, xMax = 5.0f;
   float yMin = -5.0f, yMax = 5.0f;
   bool autoY = true;

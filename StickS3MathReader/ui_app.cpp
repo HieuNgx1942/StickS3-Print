@@ -24,6 +24,7 @@ enum AppScreen : uint8_t {
   SCR_MENU,
   SCR_DOCS,
   SCR_LINK_INFO,
+  SCR_CHARGE_AOD,
 };
 
 static AppSettings g_cfg;
@@ -55,7 +56,13 @@ static uint32_t g_aiStatusUntilMs = 0;
 
 static int g_batPct = 100;
 static bool g_charging = false;
+static bool g_prevCharging = false;
 static uint32_t g_lastBatMs = 0;
+
+static uint8_t g_animPhase = 0;
+static uint32_t g_lastAnimMs = 0;
+static bool g_userInteracted = false;
+static uint32_t g_aodEnterMs = 0;
 
 // Button state machine (ONLY BtnA GPIO 11 and BtnB GPIO 12 — NEVER BtnPWR!)
 static bool g_aWaitDouble = false;
@@ -72,18 +79,26 @@ static uint32_t g_lastInputMs = 0;
 static bool g_dimmed = false;
 static bool g_sleeping = false;
 
-static constexpr uint32_t DOUBLE_CLICK_MS   = 250;
-static constexpr uint32_t HOLD_DELAY_MS     = 320;
-static constexpr uint32_t REPEAT_STEP_MS    = 35;
-static constexpr uint32_t AUTO_DIM_MS       = 40000;  // 40s idle -> soft dim (still readable!)
-static constexpr uint32_t AUTO_SLEEP_MS     = 150000; // 2.5min idle (Wi-Fi OFF) -> sleep LCD
-static constexpr uint32_t WIFI_IDLE_OFF_MS  = 600000; // 10min Wi-Fi idle -> auto stop Wi-Fi
-static constexpr uint32_t BLE_IDLE_OFF_MS   = 900000; // 15min BLE disconnected -> auto stop BLE
-static constexpr uint32_t SCROLL_SAVE_MS    = 15000;  // 15s debounce for NVS wear protection
-static constexpr int32_t  SCROLL_SAVE_DELTA = 40;
+static constexpr uint32_t DOUBLE_CLICK_MS    = 250;
+static constexpr uint32_t HOLD_DELAY_MS      = 320;
+static constexpr uint32_t REPEAT_STEP_MS     = 35;
+static constexpr uint32_t AUTO_DIM_MS        = 40000;  // 40s idle -> soft dim (still readable!)
+static constexpr uint32_t AUTO_SLEEP_MS      = 150000; // 2.5min idle (Wi-Fi OFF) -> sleep LCD
+static constexpr uint32_t CHARGE_BOOT_AOD_MS = 5000;   // 5s after plug-in/boot without use -> AOD
+static constexpr uint32_t CHARGE_IDLE_AOD_MS = 15000;  // 15s idle after use while charging -> AOD
+static constexpr uint32_t CHARGE_AOD_SHOW_MS = 8000;   // show AOD 8s -> turn screen completely OFF
+static constexpr uint32_t WIFI_IDLE_OFF_MS   = 600000; // 10min Wi-Fi idle -> auto stop Wi-Fi
+static constexpr uint32_t BLE_IDLE_OFF_MS    = 900000; // 15min BLE disconnected -> auto stop BLE
+static constexpr uint32_t SCROLL_SAVE_MS     = 15000;  // 15s debounce for NVS wear protection
+static constexpr int32_t  SCROLL_SAVE_DELTA  = 40;
 
 static void wakeScreen() {
+  g_userInteracted = true;
   g_lastInputMs = millis();
+  if (g_screen == SCR_CHARGE_AOD) {
+    g_screen = SCR_READER;
+    g_dirty = true;
+  }
   if (g_sleeping) {
     M5.Display.wakeup();
     g_sleeping = false;
@@ -92,6 +107,97 @@ static void wakeScreen() {
   if (g_dimmed || M5.Display.getBrightness() != getBrightnessValue(g_cfg.brightnessIdx)) {
     M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
     g_dimmed = false;
+  }
+}
+
+static void enterChargeAod(uint32_t now) {
+  g_screen = SCR_CHARGE_AOD;
+  g_aodEnterMs = now;
+  g_sleeping = false;
+  g_dimmed = true;
+  g_lastAnimMs = now;
+  M5.Display.wakeup();
+  M5.Display.setBrightness(24);
+  g_dirty = true;
+}
+
+static void renderChargeAod() {
+  int w = M5.Display.width();
+  int h = M5.Display.height();
+  bool portrait = (h > w);
+
+  g_canvas.fillSprite(0x000000);
+
+  int batW = portrait ? 68 : 74;
+  int batH = portrait ? 32 : 34;
+  int cx = w / 2;
+  int batX = cx - batW / 2 - 2;
+  int batY = portrait ? (h / 2 - 42) : (h / 2 - 36);
+
+  int batPct = std::clamp<int>(g_batPct, 0, 100);
+  bool isFull = (batPct >= 99);
+  uint32_t borderCol = isFull ? 0x22C55E : 0x64748B;
+  uint32_t baseCol = isFull ? 0x22C55E : 0x38BDF8;
+
+  // Battery capsule outline + nub
+  g_canvas.drawRoundRect(batX, batY, batW, batH, 6, borderCol);
+  g_canvas.drawRoundRect(batX + 1, batY + 1, batW - 2, batH - 2, 5, borderCol);
+  g_canvas.fillRoundRect(batX + batW + 1, batY + batH / 2 - 6, 4, 12, 2, borderCol);
+
+  // Liquid animated fill wave
+  int pad = 4;
+  int maxInW = batW - pad * 2;
+  int inH = batH - pad * 2;
+  int baseW = std::clamp<int>((maxInW * batPct + 50) / 100, 0, maxInW);
+  if (!isFull) {
+    int phase = g_animPhase % 8;
+    int animPct = std::min<int>(100, batPct + ((100 - batPct) * phase) / 7);
+    int waveW = std::clamp<int>((maxInW * animPct + 50) / 100, baseW, maxInW);
+    if (waveW > baseW) {
+      g_canvas.fillRoundRect(batX + pad, batY + pad, waveW, inH, 3, 0x0C4A6E);
+      int bandW = std::min<int>(8, waveW - baseW);
+      int bandX = batX + pad + waveW - bandW;
+      g_canvas.fillRect(bandX, batY + pad, bandW, inH, 0x7DD3FC);
+    }
+  }
+  if (baseW > 0) {
+    g_canvas.fillRoundRect(batX + pad, batY + pad, baseW, inH, 3, baseCol);
+  }
+
+  // Crisp centered lightning bolt inside battery while charging
+  if (!isFull) {
+    int bx = batX + batW / 2;
+    int by = batY + batH / 2;
+    uint32_t boltCol = (g_animPhase & 1) ? 0xFDE047 : 0xFACC15;
+    g_canvas.fillTriangle(bx + 2, by - 9, bx - 5, by + 1, bx + 1, by + 1, boltCol);
+    g_canvas.fillTriangle(bx - 1, by - 1, bx + 5, by - 1, bx - 2, by + 9, boltCol);
+  }
+
+  // Large battery percentage
+  char pctBuf[16];
+  snprintf(pctBuf, sizeof(pctBuf), "%d%%", batPct);
+  int pctW = FontMgr::measureUtf8Px(pctBuf, 18);
+  int pctY = batY + batH + (portrait ? 30 : 28);
+  FontMgr::drawUtf8Px(g_canvas, pctBuf, cx - pctW / 2, pctY, 0xF8FAFC, 18);
+
+  // Status label below percentage
+  if (isFull) {
+    const char* lbl = "Đã sạc đầy";
+    int lw = FontMgr::measureUtf8Px(lbl, 11);
+    FontMgr::drawUtf8Px(g_canvas, lbl, cx - lw / 2, pctY + 18, 0x22C55E, 11);
+  } else {
+    const char* lbl = "Đang sạc";
+    int lw = FontMgr::measureUtf8Px(lbl, 11);
+    int totalW = lw + 12;
+    int lx = cx - totalW / 2;
+    int ly = pctY + 18;
+    FontMgr::drawUtf8Px(g_canvas, lbl, lx, ly, 0x94A3B8, 11);
+    uint8_t active = g_animPhase % 3;
+    for (uint8_t i = 0; i < 3; i++) {
+      int dx = lx + lw + 4 + i * 4;
+      int dy = (i == active) ? (ly - 4) : (ly - 3);
+      g_canvas.fillRect(dx, dy, 2, 2, (i == active) ? 0x7DD3FC : 0x334155);
+    }
   }
 }
 
@@ -183,6 +289,18 @@ static void showTempContent(const String& title, const String& markdown, bool sa
   showToast("Đã nhận từ ĐT!");
 }
 
+static void showEmptyState() {
+  g_cfg.lastDoc = "";
+  g_isTempView = true;
+  g_currentRaw = "# Chưa có tài liệu\n\nGửi tệp từ App hoặc nhấn 2x nút A để hỏi AI.";
+  g_scrollY = g_targetScrollY = 0;
+  g_scrollX = 0;
+  g_panMode = false;
+  relayoutCurrentDoc(false);
+  g_screen = SCR_READER;
+  g_dirty = true;
+}
+
 static void openDocument(const String& name, int32_t initialScrollY = 0) {
   String content;
   if (!Storage::readDoc(name, content)) {
@@ -204,7 +322,7 @@ static void openDocument(const String& name, int32_t initialScrollY = 0) {
 
 static void updateBattery() {
   uint32_t now = millis();
-  if (now - g_lastBatMs < 30000 && g_lastBatMs != 0) return;
+  if (now - g_lastBatMs < 2500 && g_lastBatMs != 0) return;
   g_lastBatMs = now;
   int lvl = M5.Power.getBatteryLevel();
   bool chg = (M5.Power.isCharging() == m5::Power_Class::is_charging);
@@ -670,16 +788,13 @@ static void performFix(uint8_t mode) {
   if (mode == 1) {
     auto docs = Storage::listDocs();
     for (const auto& d : docs) {
-      if (!d.name.startsWith("01_") && !d.name.startsWith("02_") && !d.name.startsWith("03_")) {
-        Storage::deleteDoc(d.name);
-      }
+      Storage::deleteDoc(d.name);
     }
-    Storage::seedDefaultsIfEmpty();
     g_cfg = AppSettings();
     Storage::saveSettings(g_cfg);
     M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
     recreateCanvas();
-    openDocument("01_Bai_Van_Mau.md", 0);
+    showEmptyState();
     showToast("Đã khôi phục sạch S3!", 2500);
   } else {
     g_cfg.brightnessIdx = 3; // 40% default
@@ -687,8 +802,13 @@ static void performFix(uint8_t mode) {
     g_panMode = false;
     g_scrollX = 0;
     g_scrollY = g_targetScrollY = 0;
-    Storage::seedDefaultsIfEmpty();
-    openDocument("01_Bai_Van_Mau.md", 0);
+    if (g_cfg.lastDoc.length() && Storage::docExists(g_cfg.lastDoc)) {
+      openDocument(g_cfg.lastDoc, 0);
+    } else {
+      auto rem = Storage::listDocs();
+      if (!rem.empty()) openDocument(rem[0].name, 0);
+      else showEmptyState();
+    }
     showToast("Đã sửa RAM & màn hình!", 2500);
   }
 }
@@ -712,14 +832,13 @@ void init() {
   g_bootStable = false;
 
   Storage::init();
-  Storage::seedDefaultsIfEmpty();
   Storage::loadSettings(g_cfg);
   Storage::loadPhoneConfig(g_phoneCfg);
 
   M5.update();
   bool safeMode = (g_rtcBootFails >= 2) || M5.BtnB.isPressed();
   if (safeMode) {
-    g_cfg.lastDoc = "01_Bai_Van_Mau.md";
+    g_cfg.lastDoc = "";
     g_cfg.lastScrollY = 0;
     g_cfg.brightnessIdx = 3;
     Storage::saveSettings(g_cfg);
@@ -734,8 +853,13 @@ void init() {
 
   auto openCb = [](const String& name) {
     wakeScreen();
-    openDocument(name, 0);
-    showToast("Đã mở: " + name);
+    if (name.length() == 0) {
+      showEmptyState();
+      Storage::saveSettings(g_cfg);
+    } else {
+      openDocument(name, 0);
+      showToast("Đã mở: " + name);
+    }
   };
   auto dispCb = [](const String& title, const String& md, bool saveToFlash) {
     showTempContent(title, md, saveToFlash);
@@ -770,9 +894,13 @@ void init() {
     wakeScreen();
     Storage::deleteDoc(name);
     if (!g_isTempView && g_cfg.lastDoc == name) {
-      Storage::seedDefaultsIfEmpty();
       auto rem = Storage::listDocs();
-      if (!rem.empty()) openDocument(rem[0].name, 0);
+      if (!rem.empty()) {
+        openDocument(rem[0].name, 0);
+      } else {
+        showEmptyState();
+        Storage::saveSettings(g_cfg);
+      }
     }
     showToast("Đã xoá: " + name, 1400);
     sendListCb();
@@ -781,16 +909,11 @@ void init() {
     wakeScreen();
     auto docs = Storage::listDocs();
     for (const auto& d : docs) {
-      if (!d.name.startsWith("01_") && !d.name.startsWith("02_") && !d.name.startsWith("03_")) {
-        Storage::deleteDoc(d.name);
-      }
+      Storage::deleteDoc(d.name);
     }
-    Storage::seedDefaultsIfEmpty();
-    auto rem = Storage::listDocs();
-    if (!rem.empty() && !g_isTempView && !Storage::docExists(g_cfg.lastDoc)) {
-      openDocument(rem[0].name, 0);
-    }
-    showToast("Đã dọn tệp", 1600);
+    showEmptyState();
+    Storage::saveSettings(g_cfg);
+    showToast("Đã xoá hết tệp", 1600);
     sendListCb();
   });
   SerialProto::init(openCb, [](const String& title, const String& md) {
@@ -802,18 +925,22 @@ void init() {
 
   String target = g_cfg.lastDoc;
   int32_t startY = g_cfg.lastScrollY;
-  if (!Storage::docExists(target)) {
+  if (target.length() > 0 && Storage::docExists(target)) {
+    openDocument(target, startY);
+  } else {
     auto docs = Storage::listDocs();
     if (!docs.empty()) {
-      target = docs[0].name;
-      startY = 0;
+      openDocument(docs[0].name, 0);
+    } else {
+      showEmptyState();
     }
   }
-  openDocument(target, startY);
   if (safeMode) {
     showToast("Safe Mode: Đã tự phục hồi!", 3500);
   }
   updateBattery();
+  g_prevCharging = g_charging;
+  g_userInteracted = false;
 }
 
 void tick() {
@@ -837,6 +964,25 @@ void tick() {
   uint32_t now = millis();
   updateBattery();
 
+  // Handle charger plug/unplug edge transitions cleanly (no bright flash on plug-in!)
+  if (!g_prevCharging && g_charging) {
+    if (g_sleeping) {
+      enterChargeAod(now);
+    } else if (!g_userInteracted) {
+      g_lastInputMs = now;
+    }
+  } else if (g_prevCharging && !g_charging) {
+    if (g_screen == SCR_CHARGE_AOD) {
+      g_screen = SCR_READER;
+      if (!g_sleeping) {
+        M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
+        g_dimmed = false;
+        g_dirty = true;
+      }
+    }
+  }
+  g_prevCharging = g_charging;
+
   // Auto-stop Wi-Fi after 10 min of inactivity
   if (WebPortal::isRunning() && WebPortal::idleMs() > WIFI_IDLE_OFF_MS) {
     WebPortal::stop();
@@ -851,7 +997,8 @@ void tick() {
 
   bool anyBtnEvent = M5.BtnA.wasPressed() || M5.BtnB.wasPressed() ||
                      M5.BtnA.isPressed()  || M5.BtnB.isPressed();
-  if ((g_sleeping || g_dimmed) && (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) {
+  if ((g_sleeping || g_dimmed || g_screen == SCR_CHARGE_AOD) &&
+      (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) {
     wakeScreen();
     g_aWaitDouble = false;
     g_bWaitDouble = false;
@@ -860,6 +1007,7 @@ void tick() {
     return;
   }
   if (anyBtnEvent) {
+    g_userInteracted = true;
     g_lastInputMs = now;
   }
 
@@ -874,10 +1022,11 @@ void tick() {
 
   if (!g_sleeping) {
     switch (g_screen) {
-      case SCR_READER:    handleReaderButtons(now); break;
-      case SCR_MENU:      handleMenuButtons();      break;
-      case SCR_DOCS:      handleDocListButtons();   break;
-      case SCR_LINK_INFO: handleLinkInfoButtons();  break;
+      case SCR_READER:     handleReaderButtons(now); break;
+      case SCR_MENU:       handleMenuButtons();      break;
+      case SCR_DOCS:       handleDocListButtons();   break;
+      case SCR_LINK_INFO:  handleLinkInfoButtons();  break;
+      case SCR_CHARGE_AOD: break;
     }
   }
 
@@ -902,17 +1051,47 @@ void tick() {
     }
   }
 
-  if (!g_sleeping && g_screen != SCR_LINK_INFO) {
-    uint32_t idle = now - g_lastInputMs;
-    if (!WebPortal::isRunning() && idle >= AUTO_SLEEP_MS) {
+  // Charging AOD timeout -> completely turn screen OFF after 8s
+  if (g_screen == SCR_CHARGE_AOD && !g_sleeping) {
+    if (now - g_aodEnterMs >= CHARGE_AOD_SHOW_MS) {
       M5.Display.setBrightness(0);
       M5.Display.sleep();
       g_sleeping = true;
       g_dimmed = true;
-    } else if (!g_dimmed && idle >= AUTO_DIM_MS) {
-      uint8_t dimVal = std::min<uint8_t>(26, getBrightnessValue(g_cfg.brightnessIdx));
-      M5.Display.setBrightness(dimVal);
-      g_dimmed = true;
+      g_screen = SCR_READER;
+    } else if (now - g_lastAnimMs >= 260) {
+      g_lastAnimMs = now;
+      g_animPhase++;
+      g_dirty = true;
+    }
+  } else if (!g_sleeping && g_screen != SCR_LINK_INFO) {
+    uint32_t idle = now - g_lastInputMs;
+    if (g_charging && !WebPortal::isRunning() && g_aiStatus.length() == 0) {
+      uint32_t aodAfter = g_userInteracted ? CHARGE_IDLE_AOD_MS : CHARGE_BOOT_AOD_MS;
+      if (idle >= aodAfter) {
+        enterChargeAod(now);
+      }
+    } else {
+      if (!WebPortal::isRunning() && idle >= AUTO_SLEEP_MS) {
+        M5.Display.setBrightness(0);
+        M5.Display.sleep();
+        g_sleeping = true;
+        g_dimmed = true;
+      } else if (!g_dimmed && idle >= AUTO_DIM_MS) {
+        uint8_t dimVal = std::min<uint8_t>(26, getBrightnessValue(g_cfg.brightnessIdx));
+        M5.Display.setBrightness(dimVal);
+        g_dimmed = true;
+      }
+    }
+  }
+
+  // Mini top-bar animation ticker (0 FPS idle when nothing needs animation!)
+  if (!g_sleeping && g_screen == SCR_READER && g_cfg.showStatusBar &&
+      (g_charging || g_aiStatus.length() > 0 || g_batPct <= 10)) {
+    if (now - g_lastAnimMs >= 260) {
+      g_lastAnimMs = now;
+      g_animPhase++;
+      g_dirty = true;
     }
   }
 
@@ -928,11 +1107,13 @@ void tick() {
                           g_batPct, g_charging,
                           g_panMode,
                           g_toast.length() ? g_toast.c_str() : nullptr,
-                          g_aiStatus.length() ? g_aiStatus.c_str() : nullptr);
+                          g_aiStatus.length() ? g_aiStatus.c_str() : nullptr,
+                          g_animPhase);
         break;
-      case SCR_MENU:      renderMenu();     break;
-      case SCR_DOCS:      renderDocList();  break;
-      case SCR_LINK_INFO: renderLinkInfo(); break;
+      case SCR_MENU:       renderMenu();      break;
+      case SCR_DOCS:       renderDocList();   break;
+      case SCR_LINK_INFO:  renderLinkInfo();  break;
+      case SCR_CHARGE_AOD: renderChargeAod(); break;
     }
     g_canvas.pushSprite(0, 0);
   }

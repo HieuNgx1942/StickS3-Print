@@ -123,7 +123,7 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
             const ThemeColors& theme, bool showStatusBar,
             bool wifiActive, int batteryPct, bool isCharging,
             bool panModeActive, const char* toastMsg = nullptr,
-            const char* aiStatusMsg = nullptr);
+            const char* aiStatusMsg = nullptr, uint8_t animPhase = 0);
 
 // Return max allowed scrollY / scrollX
 int32_t maxScrollY(const DocumentLayout& doc);

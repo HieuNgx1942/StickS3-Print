@@ -1,8 +1,8 @@
 {
-  "hotVersion": 7,
+  "hotVersion": 8,
   "minNativeVersion": 2,
-  "latestNativeVersion": 11,
-  "changelog": "v3.2: Hiện trạng thái gửi/chờ AI trên thanh trên cùng (App & StickS3), sửa lỗi gửi lặp đáp án cũ, thêm độ sáng 10%-100%, nâng cấp bộ vẽ Toán (array/hline/boxed/overrightarrow/widehat) và thêm engine vẽ đồ thị hàm số, bảng biến thiên, biểu đồ cột/đường/tròn, hình học 2D/3D.",
+  "latestNativeVersion": 12,
+  "changelog": "v3.3: Bỏ tự tạo lại bài mẫu (xoá hết sẽ trống sạch), căn giữa trạng thái AI trên thanh trên cùng (App & StickS3), thêm animation mini sạc/pin/AI, thêm AOD khi sạc rồi tự tắt màn hình nhanh, nâng cấp thuật toán vẽ đồ thị hàm số (tiệm cận đứng/ngang, 2x supersampling, tự tìm điểm đặc biệt, 3 hàm) và cấm AI tạo ảnh.",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

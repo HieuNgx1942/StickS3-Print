@@ -556,7 +556,7 @@
     }
     var prefix = (cfg && cfg.filePromptPrefix)
       ? cfg.filePromptPrefix
-      : 'Đọc nội dung tài liệu sau và tóm tắt / giải thích ngắn gọn bằng tiếng Việt (công thức viết chuẩn LaTeX $...$ hoặc $$...$$):';
+      : 'Đọc nội dung tài liệu sau và tóm tắt / giải thích ngắn gọn bằng tiếng Việt (công thức LaTeX $...$ hoặc $$...$$; TUYỆT ĐỐI KHÔNG tạo hình ảnh, nếu cần đồ thị/biểu đồ hãy dùng code block ```plot/```bbt/```chart/```geo):';
     var prompt = prefix + '\n\n[File: ' + (fileName || 'tai_lieu') + ']\n' + body;
 
     var blocks = getResponseBlocks();
@@ -635,7 +635,7 @@
     var prevCount = blocks.length;
     var prevLastEl = prevCount ? blocks[prevCount - 1] : null;
     var prevLastText = prevLastEl ? extractBlock(prevLastEl) : '';
-    var audioPrompt = (cfg && cfg.audioPrompt) ? cfg.audioPrompt : 'Nghe file ghi âm và trả lời súc tích bằng tiếng Việt.';
+    var audioPrompt = (cfg && cfg.audioPrompt) ? cfg.audioPrompt : 'Nghe file ghi âm tiếng Việt và trả lời súc tích. TUYỆT ĐỐI KHÔNG tạo hình ảnh; nếu cần đồ thị/biểu đồ hãy dùng code block ```plot/```bbt/```chart/```geo.';
 
     bridgeStatus('Đang gửi ghi âm AI...');
 
@@ -717,7 +717,7 @@
   }
 
   window.__sticks3 = {
-    version: 5,
+    version: 6,
     extractLatest: extractLatest,
     askText: askText,
     sendFileAsText: sendFileAsText,

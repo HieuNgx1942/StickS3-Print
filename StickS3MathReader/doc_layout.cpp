@@ -608,7 +608,7 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
             const ThemeColors& theme, bool showStatusBar,
             bool wifiActive, int batteryPct, bool isCharging,
             bool panModeActive, const char* toastMsg,
-            const char* aiStatusMsg) {
+            const char* aiStatusMsg, uint8_t animPhase) {
   canvas.fillSprite(theme.bg);
 
   const int topY = showStatusBar ? STATUS_H : 0;
@@ -694,30 +694,60 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
     canvas.drawFastHLine(0, 0, doc.viewportW, theme.glassSheen);
     canvas.drawFastHLine(0, STATUS_H - 1, doc.viewportW, theme.rule);
 
-    int titleX = 5;
     bool hasAiStatus = (aiStatusMsg && aiStatusMsg[0]);
-    if (hasAiStatus) {
-      canvas.fillCircle(7, STATUS_H / 2, 2, theme.math);
-      titleX = 13;
-    } else if (wifiActive) {
-      canvas.fillCircle(7, STATUS_H / 2, 2, 0x22C55E);
-      titleX = 13;
+    int midBarY = STATUS_H / 2;
+
+    // Left zone: subtle pulsing connection/mode indicator dot
+    if (wifiActive) {
+      if ((animPhase % 4) == 0) {
+        canvas.drawCircle(7, midBarY, 3, 0x15803D);
+      }
+      canvas.fillCircle(7, midBarY, 2, 0x22C55E);
     } else if (panModeActive) {
-      canvas.fillCircle(7, STATUS_H / 2, 2, theme.accent);
-      titleX = 13;
+      canvas.fillCircle(7, midBarY, 2, theme.accent);
+    } else {
+      canvas.fillCircle(7, midBarY, 1, theme.rule);
     }
 
-    // Vector battery capsule on far right
+    // Right zone: animated vector battery capsule + mini lightning bolt when charging
     int batPct = std::clamp<int>(batteryPct, 0, 100);
-    int batW = 16, batH = 8;
-    int batX = doc.viewportW - batW - 6;
+    int batW = 18, batH = 8;
+    int batX = doc.viewportW - batW - 5;
     int batY = (STATUS_H - batH) / 2;
-    canvas.drawRoundRect(batX, batY, batW, batH, 2, theme.statusFg);
-    canvas.fillRect(batX + batW, batY + 2, 2, batH - 4, theme.statusFg);
-    uint32_t batCol = isCharging ? 0x38BDF8 : (batPct > 35 ? 0x22C55E : (batPct > 15 ? 0xF59E0B : 0xEF4444));
-    int innerW = ((batW - 4) * batPct + 50) / 100;
-    if (innerW > 0) {
-      canvas.fillRect(batX + 2, batY + 2, std::min<int>(batW - 4, innerW), batH - 4, batCol);
+    bool lowBlink = (!isCharging && batPct <= 10 && (animPhase & 1));
+    uint32_t batBorder = lowBlink ? 0xEF4444 : theme.statusFg;
+    canvas.drawRoundRect(batX, batY, batW, batH, 2, batBorder);
+    canvas.fillRect(batX + batW, batY + 2, 2, batH - 4, batBorder);
+
+    int maxInner = batW - 4;
+    if (isCharging) {
+      uint32_t baseCol = (batPct >= 99) ? 0x22C55E : 0x38BDF8;
+      int baseW = std::clamp<int>((maxInner * batPct + 50) / 100, 0, maxInner);
+      int animPct = (batPct >= 99) ? 100 : std::min<int>(100, batPct + ((100 - batPct) * (animPhase % 5)) / 4);
+      int waveW = std::clamp<int>((maxInner * animPct + 50) / 100, baseW, maxInner);
+      if (waveW > baseW) {
+        canvas.fillRect(batX + 2 + baseW, batY + 2, waveW - baseW, batH - 4, 0x7DD3FC);
+      }
+      if (baseW > 0) {
+        canvas.fillRect(batX + 2, batY + 2, baseW, batH - 4, baseCol);
+      }
+    } else {
+      uint32_t batCol = (batPct > 35) ? 0x22C55E : ((batPct > 15) ? 0xF59E0B : (lowBlink ? 0x7F1D1D : 0xEF4444));
+      int innerW = std::clamp<int>((maxInner * batPct + 50) / 100, 0, maxInner);
+      if (innerW > 0) {
+        canvas.fillRect(batX + 2, batY + 2, innerW, batH - 4, batCol);
+      }
+    }
+
+    int rightEdge = batX - 5;
+    if (isCharging) {
+      int boltX = batX - 7;
+      int boltY = batY;
+      uint32_t boltCol = (animPhase & 1) ? 0xFDE047 : 0xFACC15;
+      canvas.drawLine(boltX + 3, boltY, boltX + 1, boltY + 3, boltCol);
+      canvas.drawFastHLine(boltX + 1, boltY + 3, 3, boltCol);
+      canvas.drawLine(boltX + 3, boltY + 3, boltX + 1, boltY + 7, boltCol);
+      rightEdge = boltX - 4;
     }
 
     int pct = (mScrollY > 0) ? (int)((int64_t)scrollY * 100 / mScrollY) : 100;
@@ -725,25 +755,55 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
     char midBuf[20];
     if (panModeActive) {
       snprintf(midBuf, sizeof(midBuf), "X %d%%", pct);
+    } else if (isCharging && mScrollY == 0) {
+      snprintf(midBuf, sizeof(midBuf), "%d%%", batPct);
     } else {
       snprintf(midBuf, sizeof(midBuf), "%d%%", pct);
     }
     int mw = FontMgr::measureUtf8Px(midBuf, 10);
-    int midX = batX - mw - 5;
-    uint32_t midCol = panModeActive ? theme.accent : theme.statusFg;
+    int midX = rightEdge - mw;
+    uint32_t midCol = panModeActive ? theme.accent : (isCharging ? 0x7DD3FC : theme.statusFg);
     FontMgr::drawUtf8Px(canvas, midBuf, midX, 11, midCol, 10);
 
-    String title = hasAiStatus ? String(aiStatusMsg) : doc.docName;
-    if (!hasAiStatus && (title.endsWith(".md") || title.endsWith(".txt"))) {
-      title = title.substring(0, title.lastIndexOf('.'));
+    int leftLimit = 14;
+    int rightLimit = midX - 4;
+    int availW = std::max<int>(24, rightLimit - leftLimit);
+
+    if (hasAiStatus) {
+      // Center zone: AI status strictly centered with mini 3-dot animated wave
+      String aiTxt = String(aiStatusMsg);
+      int waveW = 13; // 3 dots (0, 4, 8; 2px wide) + 3px gap
+      while (aiTxt.length() > 3 && waveW + FontMgr::measureUtf8Px(aiTxt.c_str(), 10) > availW) {
+        size_t cut = aiTxt.length() - 1;
+        while (cut > 0 && ((uint8_t)aiTxt[cut] & 0xC0) == 0x80) cut--;
+        aiTxt = aiTxt.substring(0, cut);
+      }
+      int txtW = FontMgr::measureUtf8Px(aiTxt.c_str(), 10);
+      int totalW = waveW + txtW;
+      int startX = (doc.viewportW - totalW) / 2;
+      int maxStartX = std::max<int>(leftLimit, rightLimit - totalW);
+      startX = std::clamp<int>(startX, leftLimit, maxStartX);
+
+      uint8_t activeDot = animPhase % 3;
+      for (uint8_t i = 0; i < 3; i++) {
+        int dx = startX + i * 4;
+        int dy = (i == activeDot) ? (midBarY - 2) : (midBarY - 1);
+        uint32_t dc = (i == activeDot) ? theme.accent : theme.mathDim;
+        canvas.fillRect(dx, dy, 2, 2, dc);
+      }
+      FontMgr::drawUtf8Px(canvas, aiTxt.c_str(), startX + waveW, 11, theme.math, 10);
+    } else {
+      String title = doc.docName;
+      if (title.endsWith(".md") || title.endsWith(".txt")) {
+        title = title.substring(0, title.lastIndexOf('.'));
+      }
+      while (title.length() > 3 && FontMgr::measureUtf8Px(title.c_str(), 10) > availW) {
+        size_t cut = title.length() - 1;
+        while (cut > 0 && ((uint8_t)title[cut] & 0xC0) == 0x80) cut--;
+        title = title.substring(0, cut);
+      }
+      FontMgr::drawUtf8Px(canvas, title.c_str(), leftLimit, 11, theme.statusFg, 10);
     }
-    int maxTitleW = std::max<int>(24, midX - titleX - 6);
-    while (title.length() > 3 && FontMgr::measureUtf8Px(title.c_str(), 10) > maxTitleW) {
-      size_t cut = title.length() - 1;
-      while (cut > 0 && ((uint8_t)title[cut] & 0xC0) == 0x80) cut--;
-      title = title.substring(0, cut);
-    }
-    FontMgr::drawUtf8Px(canvas, title.c_str(), titleX, 11, hasAiStatus ? theme.math : theme.statusFg, 10);
   }
 
   if (toastMsg && toastMsg[0]) {

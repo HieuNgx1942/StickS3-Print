@@ -429,11 +429,9 @@ public class UsbStickS3 {
             drainQuietly(s, 80);
             s.writeLine("FIX_SOFT");
             String r1 = s.readText(700);
-            s.writeLine("OPEN 01_Bai_Van_Mau.md");
-            String r2 = s.readText(700);
-            String combined = (r1 + r2).trim();
-            if (combined.contains("OK FIX_SOFT") || combined.contains("OK OPEN")) {
-                postDone(c, true, "Đã sửa nhanh & mở lại bài mẫu trên StickS3!", combined);
+            String combined = r1.trim();
+            if (combined.contains("OK FIX_SOFT")) {
+                postDone(c, true, "Đã sửa nhanh StickS3.", combined);
                 return;
             }
             postProgress(c, "Không thấy phản hồi — đang Reset & đọc Log khởi động...");
@@ -477,21 +475,17 @@ public class UsbStickS3 {
                     String[] parts = line.split("\\s+");
                     if (parts.length >= 2) {
                         String name = parts[1].trim();
-                        if (!name.startsWith("01_") && !name.startsWith("02_") && !name.startsWith("03_")) {
-                            s.writeLine("DEL " + name);
-                            log.append(s.readText(350));
-                            deleted++;
-                        }
+                        s.writeLine("DEL " + name);
+                        log.append(s.readText(350));
+                        deleted++;
                     }
                 }
             }
-            s.writeLine("OPEN 01_Bai_Van_Mau.md");
-            log.append(s.readText(500));
 
             String finalLog = log.toString().trim();
-            boolean ok = finalLog.contains("OK FIX_DEEP") || finalLog.contains("OK OPEN") || deleted > 0;
+            boolean ok = finalLog.contains("OK FIX_DEEP") || deleted > 0;
             postDone(c, ok,
-                ok ? ("Đã dọn Flash (" + deleted + " tệp) và mở bài mẫu.")
+                ok ? ("Đã dọn sạch Flash (" + deleted + " tệp).")
                    : "Không nhận được phản hồi Serial. Hãy thử Nạp FW.",
                 finalLog);
         });
@@ -510,11 +504,11 @@ public class UsbStickS3 {
     public void clearUserDocsOverUsb(Callback cb) {
         withPermission(cb, (s, c) -> {
             drainQuietly(s, 60);
-            postProgress(c, "Đang dọn tệp người dùng qua USB-C...");
+            postProgress(c, "Đang xoá toàn bộ tệp qua USB-C...");
             s.writeLine("CLEAR_USER");
             String resp = s.readText(900).trim();
             if (resp.contains("OK CLEAR_USER")) {
-                postDone(c, true, "Đã dọn tệp đã tải trên StickS3.", resp);
+                postDone(c, true, "Đã xoá hết tệp trên StickS3.", resp);
                 return;
             }
             // Fallback for older firmware without CLEAR_USER
@@ -527,11 +521,9 @@ public class UsbStickS3 {
                     String[] p = line.split("\\s+");
                     if (p.length >= 2) {
                         String n = p[1].trim();
-                        if (!n.startsWith("01_") && !n.startsWith("02_") && !n.startsWith("03_")) {
-                            s.writeLine("DEL " + n);
-                            s.readText(300);
-                            deleted++;
-                        }
+                        s.writeLine("DEL " + n);
+                        s.readText(300);
+                        deleted++;
                     }
                 }
             }

@@ -162,10 +162,27 @@ private:
         if (fabsf(cs) < 1e-4f) { _err = true; return 0.0f; }
         return sinf(arg) / cs;
       }
+      if (id == "cot") {
+        float sn = sinf(arg);
+        if (fabsf(sn) < 1e-4f) { _err = true; return 0.0f; }
+        return cosf(arg) / sn;
+      }
+      if (id == "asin" || id == "arcsin") {
+        if (arg < -1.0f || arg > 1.0f) { _err = true; return 0.0f; }
+        return asinf(arg);
+      }
+      if (id == "acos" || id == "arccos") {
+        if (arg < -1.0f || arg > 1.0f) { _err = true; return 0.0f; }
+        return acosf(arg);
+      }
+      if (id == "atan" || id == "arctan") return atanf(arg);
       if (id == "sqrt") {
         if (arg < 0.0f) { _err = true; return 0.0f; }
         return sqrtf(arg);
       }
+      if (id == "cbrt") return cbrtf(arg);
+      if (id == "floor") return floorf(arg);
+      if (id == "ceil") return ceilf(arg);
       if (id == "abs") return fabsf(arg);
       if (id == "ln") {
         if (arg <= 0.0f) { _err = true; return 0.0f; }
@@ -188,18 +205,178 @@ private:
 // =========================================================================
 // Helpers
 // =========================================================================
+static int findMatchingDelim(const String& s, int openIdx, char openCh, char closeCh) {
+  int depth = 0;
+  for (int i = openIdx; i < (int)s.length(); i++) {
+    if (s[i] == openCh) depth++;
+    else if (s[i] == closeCh) {
+      depth--;
+      if (depth == 0) return i;
+    }
+  }
+  return -1;
+}
+
+static String expandLatexExpr(String s, int depth = 0) {
+  if (depth > 6) return s;
+
+  // \frac{A}{B} -> ((A)/(B))
+  int pos = 0;
+  while ((pos = s.indexOf("\\frac", pos)) >= 0) {
+    int p = pos + 5;
+    while (p < (int)s.length() && isspace((unsigned char)s[p])) p++;
+    if (p < (int)s.length() && s[p] == '{') {
+      int endA = findMatchingDelim(s, p, '{', '}');
+      if (endA > p) {
+        int q = endA + 1;
+        while (q < (int)s.length() && isspace((unsigned char)s[q])) q++;
+        if (q < (int)s.length() && s[q] == '{') {
+          int endB = findMatchingDelim(s, q, '{', '}');
+          if (endB > q) {
+            String A = expandLatexExpr(s.substring(p + 1, endA), depth + 1);
+            String B = expandLatexExpr(s.substring(q + 1, endB), depth + 1);
+            String rep = "((" + A + ")/(" + B + "))";
+            s = s.substring(0, pos) + rep + s.substring(endB + 1);
+            pos += rep.length();
+            continue;
+          }
+        }
+      }
+    }
+    pos += 5;
+  }
+
+  // \sqrt[n]{A} -> ((A)^(1/(n))) and \sqrt{A} -> sqrt(A)
+  pos = 0;
+  while ((pos = s.indexOf("\\sqrt", pos)) >= 0) {
+    int p = pos + 5;
+    while (p < (int)s.length() && isspace((unsigned char)s[p])) p++;
+    String idxExpr;
+    if (p < (int)s.length() && s[p] == '[') {
+      int endN = findMatchingDelim(s, p, '[', ']');
+      if (endN > p) {
+        idxExpr = expandLatexExpr(s.substring(p + 1, endN), depth + 1);
+        p = endN + 1;
+        while (p < (int)s.length() && isspace((unsigned char)s[p])) p++;
+      }
+    }
+    if (p < (int)s.length() && s[p] == '{') {
+      int endA = findMatchingDelim(s, p, '{', '}');
+      if (endA > p) {
+        String A = expandLatexExpr(s.substring(p + 1, endA), depth + 1);
+        String rep;
+        if (idxExpr == "3") rep = "cbrt(" + A + ")";
+        else if (idxExpr.length() > 0) rep = "((" + A + ")^(1/(" + idxExpr + ")))";
+        else rep = "sqrt(" + A + ")";
+        s = s.substring(0, pos) + rep + s.substring(endA + 1);
+        pos += rep.length();
+        continue;
+      }
+    }
+    pos += 5;
+  }
+
+  // \log_{b}(A) or log_2(x) -> (ln(A)/ln(b))
+  pos = 0;
+  while ((pos = s.indexOf("log_", pos)) >= 0) {
+    int p = pos + 4;
+    String base;
+    if (p < (int)s.length() && s[p] == '{') {
+      int endB = findMatchingDelim(s, p, '{', '}');
+      if (endB > p) { base = expandLatexExpr(s.substring(p + 1, endB), depth + 1); p = endB + 1; }
+    } else {
+      int st = p;
+      while (p < (int)s.length() && (isdigit((unsigned char)s[p]) || s[p] == '.')) p++;
+      base = s.substring(st, p);
+    }
+    while (p < (int)s.length() && isspace((unsigned char)s[p])) p++;
+    if (base.length() > 0 && p < (int)s.length() && s[p] == '(') {
+      int endA = findMatchingDelim(s, p, '(', ')');
+      if (endA > p) {
+        String A = expandLatexExpr(s.substring(p + 1, endA), depth + 1);
+        String rep = "(ln(" + A + ")/ln(" + base + "))";
+        int cutStart = (pos > 0 && s[pos - 1] == '\\') ? (pos - 1) : pos;
+        s = s.substring(0, cutStart) + rep + s.substring(endA + 1);
+        pos = cutStart + rep.length();
+        continue;
+      }
+    }
+    pos += 4;
+  }
+
+  // e^{A} -> exp(A)
+  pos = 0;
+  while ((pos = s.indexOf("e^{", pos)) >= 0) {
+    bool prevIsAlpha = (pos > 0 && isalpha((unsigned char)s[pos - 1]));
+    if (!prevIsAlpha) {
+      int endA = findMatchingDelim(s, pos + 2, '{', '}');
+      if (endA > pos + 2) {
+        String A = expandLatexExpr(s.substring(pos + 3, endA), depth + 1);
+        String rep = "exp(" + A + ")";
+        s = s.substring(0, pos) + rep + s.substring(endA + 1);
+        pos += rep.length();
+        continue;
+      }
+    }
+    pos += 3;
+  }
+
+  return s;
+}
+
 static String cleanMathExpr(String s) {
   s.trim();
+  s.replace("$", "");
   s.replace("−", "-");
   s.replace("×", "*");
   s.replace("·", "*");
   s.replace("⋅", "*");
   s.replace("÷", "/");
   s.replace("π", "pi");
+  s.replace("²", "^2");
+  s.replace("³", "^3");
+  s.replace("⁴", "^4");
+  s.replace("\\left|", "|");
+  s.replace("\\right|", "|");
+  s.replace("\\left", "");
+  s.replace("\\right", "");
+  s.replace("\\dfrac", "\\frac");
+  s.replace("\\tfrac", "\\frac");
+  s.replace("\\cdot", "*");
+  s.replace("\\times", "*");
+  s.replace("\\div", "/");
+  s.replace("\\pi", "pi");
+  s.replace("\\,", "");
+  s.replace("\\;", "");
+  s.replace("\\ ", "");
+
+  s = expandLatexExpr(s, 0);
+
+  // Convert paired |A| -> abs(A)
+  while (true) {
+    int p1 = s.indexOf('|');
+    if (p1 < 0) break;
+    int p2 = s.indexOf('|', p1 + 1);
+    if (p2 < 0) { s.replace("|", ""); break; }
+    String inner = s.substring(p1 + 1, p2);
+    s = s.substring(0, p1) + "abs(" + inner + ")" + s.substring(p2 + 1);
+  }
+
   s.replace("{", "(");
   s.replace("}", ")");
   s.replace("\\", "");
+  s.trim();
   return s;
+}
+
+static void formatAxisNum(float v, char* buf, size_t sz) {
+  if (fabsf(v) < 0.05f) {
+    snprintf(buf, sz, "0");
+  } else if (fabsf(v - roundf(v)) < 0.06f) {
+    snprintf(buf, sz, "%d", (int)roundf(v));
+  } else {
+    snprintf(buf, sz, "%.1f", v);
+  }
 }
 
 static bool parseRange(const String& raw, float& a, float& b) {
@@ -338,6 +515,10 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
                  lower.startsWith("g(x)=") || lower.startsWith("g(x) =")) {
         int eq = line.indexOf('=');
         out.expr2 = cleanMathExpr(line.substring(eq + 1));
+      } else if (lower.startsWith("y3=") || lower.startsWith("y3 =") ||
+                 lower.startsWith("h(x)=") || lower.startsWith("h(x) =")) {
+        int eq = line.indexOf('=');
+        out.expr3 = cleanMathExpr(line.substring(eq + 1));
       } else if (lower.startsWith("x:") || lower.startsWith("x=")) {
         parseRange(line.substring(2), out.xMin, out.xMax);
       } else if (lower.startsWith("y:")) {
@@ -432,35 +613,61 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
     }
   }
 
-  // Compute optimal height & auto-fit Y range for plots
+  // Compute optimal height & robust trimmed auto-fit Y range for plots
   if (out.kind == DIAG_PLOT) {
     if (out.expr1.length() == 0) return false;
-    out.height = (int16_t)(out.title.length() ? 112 : 98);
+    out.height = (int16_t)(out.title.length() ? 116 : 102);
     if (out.autoY) {
       ExprEval ev1(out.expr1);
       bool has2 = out.expr2.length() > 0;
+      bool has3 = out.expr3.length() > 0;
       ExprEval ev2(out.expr2);
-      float mn = 1e9f, mx = -1e9f;
-      int samples = 90;
+      ExprEval ev3(out.expr3);
+      std::vector<float> vals;
+      vals.reserve(240);
+      int samples = 160;
+      auto pushSample = [&](float yv) {
+        if (isfinite(yv) && fabsf(yv) <= 40.0f) vals.push_back(yv);
+      };
       for (int i = 0; i <= samples; i++) {
         float xv = out.xMin + (out.xMax - out.xMin) * i / samples;
         bool ok = false;
         float yv = ev1.eval(xv, ok);
-        if (ok && fabsf(yv) < 50.0f) {
-          if (yv < mn) mn = yv;
-          if (yv > mx) mx = yv;
-        }
+        if (ok) pushSample(yv);
         if (has2) {
           bool ok2 = false;
           float yv2 = ev2.eval(xv, ok2);
-          if (ok2 && fabsf(yv2) < 50.0f) {
-            if (yv2 < mn) mn = yv2;
-            if (yv2 > mx) mx = yv2;
-          }
+          if (ok2) pushSample(yv2);
+        }
+        if (has3) {
+          bool ok3 = false;
+          float yv3 = ev3.eval(xv, ok3);
+          if (ok3) pushSample(yv3);
         }
       }
-      if (mn > mx) { mn = -4.0f; mx = 4.0f; }
-      float pad = std::max(0.8f, (mx - mn) * 0.16f);
+      float mn = -4.0f, mx = 4.0f;
+      if (!vals.empty()) {
+        std::sort(vals.begin(), vals.end());
+        if (vals.size() > 24) {
+          // Percentile trim prevents vertical asymptote spikes from squashing curves flat
+          size_t lo = vals.size() / 25;
+          size_t hi = vals.size() - 1 - lo;
+          mn = vals[lo];
+          mx = vals[hi];
+          // Keep origin visible when curves stay near it
+          if (mn > 0.0f && mn < (mx - mn) * 0.45f) mn = 0.0f;
+          if (mx < 0.0f && -mx < (mx - mn) * 0.45f) mx = 0.0f;
+        } else {
+          mn = vals.front();
+          mx = vals.back();
+        }
+      }
+      if (mx - mn < 1.2f) {
+        float mid = (mx + mn) * 0.5f;
+        mn = mid - 1.2f;
+        mx = mid + 1.2f;
+      }
+      float pad = std::max(0.6f, (mx - mn) * 0.16f);
       out.yMin = mn - pad;
       out.yMax = mx + pad;
     }
@@ -493,16 +700,22 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
 static void drawPlot(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, const ThemeColors& th) {
   drawCardFrame(cv, x, y, b.width, b.height, b.title, th);
   int32_t topPad = b.title.length() ? 19 : 7;
-  int32_t px0 = x + 10, py0 = y + topPad;
-  int32_t pw = b.width - 20, ph = b.height - topPad - 10;
+  int32_t px0 = x + 12, py0 = y + topPad;
+  int32_t pw = b.width - 22, ph = b.height - topPad - 13;
   if (pw < 30 || ph < 30) return;
 
-  auto mapX = [&](float xv) -> int32_t {
-    return px0 + (int32_t)((xv - b.xMin) * pw / (b.xMax - b.xMin));
+  float xSpan = b.xMax - b.xMin;
+  float ySpan = b.yMax - b.yMin;
+  if (xSpan <= 1e-5f || ySpan <= 1e-5f) return;
+
+  auto mapXf = [&](float xv) -> float {
+    return (float)px0 + (xv - b.xMin) * (float)pw / xSpan;
   };
-  auto mapY = [&](float yv) -> int32_t {
-    return py0 + ph - (int32_t)((yv - b.yMin) * ph / (b.yMax - b.yMin));
+  auto mapYf = [&](float yv) -> float {
+    return (float)(py0 + ph) - (yv - b.yMin) * (float)ph / ySpan;
   };
+  auto mapX = [&](float xv) -> int32_t { return (int32_t)lroundf(mapXf(xv)); };
+  auto mapY = [&](float yv) -> int32_t { return (int32_t)lroundf(mapYf(yv)); };
 
   // Subtle grid
   int gxCount = 4, gyCount = 4;
@@ -516,8 +729,10 @@ static void drawPlot(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, co
   }
 
   // Ox & Oy axes
-  int32_t oxY = (b.yMin <= 0.0f && b.yMax >= 0.0f) ? mapY(0.0f) : (py0 + ph);
-  int32_t oyX = (b.xMin <= 0.0f && b.xMax >= 0.0f) ? mapX(0.0f) : px0;
+  bool hasOx = (b.yMin <= 0.0f && b.yMax >= 0.0f);
+  bool hasOy = (b.xMin <= 0.0f && b.xMax >= 0.0f);
+  int32_t oxY = hasOx ? mapY(0.0f) : (py0 + ph);
+  int32_t oyX = hasOy ? mapX(0.0f) : px0;
   cv.drawFastHLine(px0, oxY, pw, th.statusFg);
   cv.drawFastVLine(oyX, py0, ph, th.statusFg);
   // Axis arrows
@@ -525,52 +740,197 @@ static void drawPlot(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, co
   cv.drawLine(px0 + pw - 3, oxY + 2, px0 + pw, oxY, th.statusFg);
   cv.drawLine(oyX - 2, py0 + 3, oyX, py0, th.statusFg);
   cv.drawLine(oyX + 2, py0 + 3, oyX, py0, th.statusFg);
-  FontMgr::drawUtf8Px(cv, "x", px0 + pw - 5, std::min(y + b.height - 4, oxY + 9), th.statusFg, 10);
+  FontMgr::drawUtf8Px(cv, "x", px0 + pw - 5, std::min(y + b.height - 3, oxY + 9), th.statusFg, 10);
   FontMgr::drawUtf8Px(cv, "y", std::min(x + b.width - 8, oyX + 4), py0 + 8, th.statusFg, 10);
 
-  auto drawCurve = [&](const String& expr, uint32_t color) {
+  // Origin & numeric axis scale labels (non-overlapping)
+  if (hasOx && hasOy && oyX > px0 + 6 && oyX < px0 + pw - 10 && oxY > py0 + 8 && oxY < py0 + ph - 8) {
+    FontMgr::drawUtf8Px(cv, "O", oyX - 8, oxY + 9, th.mathDim, 10);
+  }
+  char numBuf[12];
+  formatAxisNum(b.xMin, numBuf, sizeof(numBuf));
+  FontMgr::drawUtf8Px(cv, numBuf, px0, py0 + ph + 10, th.mathDim, 10);
+  formatAxisNum(b.xMax, numBuf, sizeof(numBuf));
+  int xmaxW = FontMgr::measureUtf8Px(numBuf, 10);
+  FontMgr::drawUtf8Px(cv, numBuf, px0 + pw - xmaxW, py0 + ph + 10, th.mathDim, 10);
+  formatAxisNum(b.yMax, numBuf, sizeof(numBuf));
+  FontMgr::drawUtf8Px(cv, numBuf, px0 + 2, py0 + 8, th.mathDim, 10);
+  formatAxisNum(b.yMin, numBuf, sizeof(numBuf));
+  FontMgr::drawUtf8Px(cv, numBuf, px0 + 2, py0 + ph - 2, th.mathDim, 10);
+
+  // Track vertical asymptotes to avoid duplicate dashed lines
+  std::vector<int32_t> vAsyms;
+  auto drawVAsym = [&](int32_t sx) {
+    if (sx <= px0 + 1 || sx >= px0 + pw - 1) return;
+    for (int32_t ax : vAsyms) {
+      if (abs(ax - sx) < 6) return;
+    }
+    vAsyms.push_back(sx);
+    drawDashedLine(cv, sx, py0, sx, py0 + ph, th.mathDim);
+  };
+
+  // Detect horizontal asymptote on expr1 by probing +/-500 and +/-1000
+  if (b.expr1.length() > 0) {
+    ExprEval evH(b.expr1);
+    auto checkHAsym = [&](float x1, float x2) -> bool {
+      bool ok1 = false, ok2 = false;
+      float v1 = evH.eval(x1, ok1);
+      float v2 = evH.eval(x2, ok2);
+      if (ok1 && ok2 && fabsf(v2 - v1) < 0.05f && v2 > b.yMin && v2 < b.yMax && fabsf(v2) > 0.05f) {
+        int32_t sy = mapY(v2);
+        if (sy > py0 + 2 && sy < py0 + ph - 2) {
+          drawDashedLine(cv, px0, sy, px0 + pw, sy, th.mathDim);
+          return true;
+        }
+      }
+      return false;
+    };
+    if (!checkHAsym(500.0f, 1000.0f)) {
+      checkHAsym(-500.0f, -1000.0f);
+    }
+  }
+
+  auto drawCurve = [&](const String& expr, uint32_t color, bool detectAsym) {
     if (expr.length() == 0) return;
     ExprEval ev(expr);
+    int32_t totalSteps = pw * 2; // 2x subpixel supersampling
     bool havePrev = false;
-    int32_t prevX = 0, prevY = 0;
-    for (int32_t i = 0; i <= pw; i++) {
-      float xv = b.xMin + (b.xMax - b.xMin) * i / pw;
+    bool prevValid = false;
+    float prevXv = 0.0f, prevYv = 0.0f;
+    int32_t prevSx = 0, prevSy = 0;
+
+    auto plotSeg = [&](int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+      cv.drawLine(x0, y0, x1, y1, color);
+    };
+
+    for (int32_t i = 0; i <= totalSteps; i++) {
+      float xv = b.xMin + xSpan * (float)i / (float)totalSteps;
       bool ok = false;
       float yv = ev.eval(xv, ok);
-      if (!ok || yv < b.yMin - (b.yMax - b.yMin) || yv > b.yMax + (b.yMax - b.yMin)) {
+      if (!ok || !isfinite(yv) || yv < b.yMin - ySpan * 1.5f || yv > b.yMax + ySpan * 1.5f) {
+        if (detectAsym && prevValid && fabsf(prevYv) > ySpan * 0.4f) {
+          drawVAsym(mapX(xv));
+        }
         havePrev = false;
+        prevValid = false;
         continue;
       }
-      int32_t sx = px0 + i;
-      int32_t sy = mapY(yv);
-      if (sy < py0 - 2 || sy > py0 + ph + 2) {
+
+      int32_t sx = (int32_t)lroundf(mapXf(xv));
+      int32_t sy = (int32_t)lroundf(mapYf(yv));
+      bool inClip = (sy >= py0 - 2 && sy <= py0 + ph + 2);
+      if (!inClip) {
+        if (detectAsym && prevValid &&
+            ((prevYv > b.yMax && yv < b.yMin) || (prevYv < b.yMin && yv > b.yMax))) {
+          drawVAsym(mapX((prevXv + xv) * 0.5f));
+        }
         havePrev = false;
+        prevXv = xv; prevYv = yv; prevValid = true;
         continue;
       }
+
       sy = std::clamp<int32_t>(sy, py0, py0 + ph);
-      if (havePrev && abs(sy - prevY) < ph * 3 / 4) {
-        cv.drawLine(prevX, prevY, sx, sy, color);
+
+      // Vertical asymptote jump check
+      bool isPoleJump = (havePrev && ((prevYv > 0.0f && yv < 0.0f) || (prevYv < 0.0f && yv > 0.0f)) &&
+                         fabsf(yv - prevYv) > ySpan * 1.15f);
+      if (isPoleJump) {
+        if (detectAsym) drawVAsym(mapX((prevXv + xv) * 0.5f));
+        havePrev = false;
+      }
+
+      if (havePrev && abs(sy - prevSy) < ph * 3 / 4) {
+        if (abs(sy - prevSy) > 6) {
+          // Adaptive midpoint subdivision for steep smooth curves
+          float xm = (prevXv + xv) * 0.5f;
+          bool okM = false;
+          float ym = ev.eval(xm, okM);
+          if (okM && isfinite(ym) && ym >= b.yMin - ySpan * 0.5f && ym <= b.yMax + ySpan * 0.5f) {
+            int32_t smx = std::clamp<int32_t>(mapX(xm), px0, px0 + pw);
+            int32_t smy = std::clamp<int32_t>(mapY(ym), py0, py0 + ph);
+            plotSeg(prevSx, prevSy, smx, smy);
+            plotSeg(smx, smy, sx, sy);
+          } else {
+            plotSeg(prevSx, prevSy, sx, sy);
+          }
+        } else {
+          plotSeg(prevSx, prevSy, sx, sy);
+        }
       } else {
         cv.drawPixel(sx, sy, color);
       }
-      prevX = sx;
-      prevY = sy;
+
+      prevXv = xv;
+      prevYv = yv;
+      prevSx = sx;
+      prevSy = sy;
       havePrev = true;
+      prevValid = true;
     }
   };
 
   cv.setClipRect(px0 - 1, py0 - 1, pw + 2, ph + 2);
-  drawCurve(b.expr1, th.accent);
-  drawCurve(b.expr2, th.math);
+  drawCurve(b.expr1, th.accent, true);
+  drawCurve(b.expr2, th.math, false);
+  drawCurve(b.expr3, 0x22C55E, false);
   cv.clearClipRect();
 
-  // Highlight points
-  for (const auto& pt : b.points) {
-    if (pt.x < b.xMin || pt.x > b.xMax || pt.y < b.yMin || pt.y > b.yMax) continue;
-    int32_t sx = mapX(pt.x);
-    int32_t sy = mapY(pt.y);
-    cv.fillCircle(sx, sy, 2, th.math);
-    cv.drawCircle(sx, sy, 3, th.bold);
+  // Highlight explicit points OR auto-detect key points (y-intercept, roots, local extrema)
+  if (!b.points.empty()) {
+    for (const auto& pt : b.points) {
+      if (pt.x < b.xMin || pt.x > b.xMax || pt.y < b.yMin || pt.y > b.yMax) continue;
+      int32_t sx = mapX(pt.x);
+      int32_t sy = mapY(pt.y);
+      cv.fillCircle(sx, sy, 2, th.math);
+      cv.drawCircle(sx, sy, 3, th.bold);
+    }
+  } else if (b.expr1.length() > 0) {
+    ExprEval evK(b.expr1);
+    std::vector<PlotPoint> autoPts;
+    // y-intercept
+    if (b.xMin < 0.0f && b.xMax > 0.0f) {
+      bool ok0 = false;
+      float y0 = evK.eval(0.0f, ok0);
+      if (ok0 && y0 > b.yMin && y0 < b.yMax) autoPts.push_back({0.0f, y0, ""});
+    }
+    const int N = 80;
+    float px = b.xMin, py = 0.0f, prevSlope = 0.0f;
+    bool pok = false, hasSlope = false;
+    for (int i = 0; i <= N && autoPts.size() < 5; i++) {
+      float cx = b.xMin + xSpan * (float)i / (float)N;
+      bool cok = false;
+      float cy = evK.eval(cx, cok);
+      if (cok && pok && fabsf(cy - py) < ySpan * 0.8f) {
+        // Root crossing
+        if ((py < 0.0f && cy > 0.0f) || (py > 0.0f && cy < 0.0f)) {
+          float rx = px + (cx - px) * (-py / (cy - py));
+          if (fabsf(rx) > xSpan * 0.03f) autoPts.push_back({rx, 0.0f, ""});
+        }
+        // Local extremum
+        float slope = cy - py;
+        if (hasSlope && ((prevSlope > 0.0f && slope < 0.0f) || (prevSlope < 0.0f && slope > 0.0f))) {
+          if (py > b.yMin && py < b.yMax) {
+            bool dup = false;
+            for (const auto& ep : autoPts) {
+              if (fabsf(ep.x - px) < xSpan * 0.06f && fabsf(ep.y - py) < ySpan * 0.08f) dup = true;
+            }
+            if (!dup && autoPts.size() < 5) autoPts.push_back({px, py, ""});
+          }
+        }
+        prevSlope = slope;
+        hasSlope = true;
+      } else {
+        hasSlope = false;
+      }
+      px = cx; py = cy; pok = cok;
+    }
+    for (const auto& pt : autoPts) {
+      if (pt.x < b.xMin || pt.x > b.xMax || pt.y < b.yMin || pt.y > b.yMax) continue;
+      int32_t sx = mapX(pt.x);
+      int32_t sy = mapY(pt.y);
+      cv.fillCircle(sx, sy, 2, th.math);
+      cv.drawCircle(sx, sy, 3, th.bold);
+    }
   }
 }
 

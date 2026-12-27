@@ -96,6 +96,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private TextView tvStatus;
+    private TextView tvTopAiPill;
     private Button btnConn;
     private Button[] tabBtns = new Button[4];
     private View[] tabViews = new View[4];
@@ -161,12 +162,18 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private boolean lastBatCharging = false;
 
     private void setTopAiStatus(String msg) {
-        if (tvStatus == null || msg == null || msg.isEmpty()) return;
-        tvStatus.setText(msg);
-        tvStatus.setTextColor(GlassUi.C_TEXT);
+        if (msg == null || msg.isEmpty()) return;
+        if (tvTopAiPill != null) {
+            tvTopAiPill.setText(msg);
+            tvTopAiPill.setVisibility(View.VISIBLE);
+        }
     }
 
     private void restoreTopConnStatus() {
+        if (tvTopAiPill != null) {
+            tvTopAiPill.setVisibility(View.GONE);
+            tvTopAiPill.setText("");
+        }
         if (tvStatus == null) return;
         if (ble != null && ble.isConnected()) {
             if (lastBatPct >= 0) {
@@ -337,12 +344,27 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titleCol.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView tvTitle = GlassUi.text(this, "StickS3", 16f, GlassUi.C_TEXT, true);
-        tvStatus = GlassUi.text(this, "Chưa kết nối", 11.5f, GlassUi.C_MUTED, false);
+        tvStatus = GlassUi.text(this, "Chưa kết nối", 11.0f, GlassUi.C_MUTED, false);
+        tvStatus.setSingleLine(true);
         titleCol.addView(tvTitle);
         titleCol.addView(tvStatus);
+
+        LinearLayout centerSlot = new LinearLayout(this);
+        centerSlot.setGravity(Gravity.CENTER);
+        centerSlot.setPadding(dp(6), 0, dp(6), 0);
+        centerSlot.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tvTopAiPill = GlassUi.text(this, "", 10.5f, GlassUi.C_TEXT, true);
+        tvTopAiPill.setSingleLine(true);
+        tvTopAiPill.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tvTopAiPill.setGravity(Gravity.CENTER);
+        tvTopAiPill.setBackground(GlassUi.glassRect(this, GlassUi.C_GLASS_SUB, 12, GlassUi.C_BORDER, 1));
+        tvTopAiPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        tvTopAiPill.setVisibility(View.GONE);
+        centerSlot.addView(tvTopAiPill);
 
         Button btnFix = GlassUi.button(
             this, "Sửa", 0x14FFFFFF, GlassUi.C_TEXT, GlassUi.C_BORDER,
@@ -362,6 +384,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
             });
 
         top.addView(titleCol);
+        top.addView(centerSlot);
         top.addView(btnFix, fixLp);
         top.addView(btnConn);
         root.addView(top);
@@ -670,7 +693,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
         fmRow.setOrientation(LinearLayout.HORIZONTAL);
         fmRow.setPadding(0, 0, 0, dp(8));
         fmRow.addView(GlassUi.primaryBtn(this, "Làm mới", GlassIcons.Kind.REFRESH, this::refreshS3DocList), weightLp(1f, 38));
-        fmRow.addView(GlassUi.warnBtn(this, "Dọn tệp", GlassIcons.Kind.TRASH, this::confirmDeleteUserDocs), weightLp(1f, 38));
+        fmRow.addView(GlassUi.warnBtn(this, "Xoá hết", GlassIcons.Kind.TRASH, this::confirmDeleteUserDocs), weightLp(1f, 38));
         fm.addView(fmRow);
 
         s3FileListBox = new LinearLayout(this);
@@ -1108,7 +1131,6 @@ public class MainActivity extends Activity implements BleManager.Listener {
             long sz = 0;
             try { sz = Long.parseLong(entry[1]); } catch (Exception ignored) {}
             String szLabel = String.format(Locale.ROOT, "%.1f KB", sz / 1024.0);
-            boolean isSample = name.startsWith("01_") || name.startsWith("02_") || name.startsWith("03_");
 
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
@@ -1126,8 +1148,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
             TextView tvName = GlassUi.text(this, name, 12f, GlassUi.C_TEXT, true);
             tvName.setSingleLine(true);
             info.addView(tvName);
-            info.addView(GlassUi.text(this, szLabel + (isSample ? " • Mẫu" : " • Đã lưu"),
-                10.5f, isSample ? GlassUi.C_ACC : GlassUi.C_MUTED, false));
+            info.addView(GlassUi.text(this, szLabel, 10.5f, GlassUi.C_MUTED, false));
             item.addView(info);
 
             Button bOpen = GlassUi.button(this, "Mở", 0x1EFFFFFF, GlassUi.C_TEXT, 0x33FFFFFF,
@@ -1189,22 +1210,18 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     private void confirmDeleteUserDocs() {
-        int count = 0;
-        for (String[] entry : lastS3Docs) {
-            String n = entry[0];
-            if (!n.startsWith("01_") && !n.startsWith("02_") && !n.startsWith("03_")) count++;
-        }
+        int count = lastS3Docs.size();
         if (count == 0) {
-            toast("Không có tệp đã tải");
+            toast("Bộ nhớ đang trống");
             return;
         }
         new AlertDialog.Builder(this)
-            .setTitle("Dọn " + count + " tệp?")
-            .setMessage("Giữ lại 3 bài mẫu 01_, 02_, 03_.")
-            .setPositiveButton("Dọn", (d, w) -> {
+            .setTitle("Xoá hết " + count + " tệp?")
+            .setMessage("Xoá toàn bộ tệp trong Flash StickS3.")
+            .setPositiveButton("Xoá hết", (d, w) -> {
                 if (ble.isConnected()) {
                     ble.clearUserDocsOnS3();
-                    toast("Đang dọn tệp...");
+                    toast("Đang xoá hết tệp...");
                     mainHandler.postDelayed(this::refreshS3DocList, 600);
                 } else if (usbHelper != null && usbHelper.hasConnectedStickS3()) {
                     usbHelper.clearUserDocsOverUsb(new UsbStickS3.Callback() {

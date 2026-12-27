@@ -65,13 +65,9 @@ static void handleCommand(const String& cmdLine) {
     auto docs = Storage::listDocs();
     int removed = 0;
     for (const auto& d : docs) {
-      if (!d.name.startsWith("01_") && !d.name.startsWith("02_") && !d.name.startsWith("03_")) {
-        if (Storage::deleteDoc(d.name)) removed++;
-      }
+      if (Storage::deleteDoc(d.name)) removed++;
     }
-    Storage::seedDefaultsIfEmpty();
-    auto rem = Storage::listDocs();
-    if (!rem.empty() && g_openCb) g_openCb(rem[0].name);
+    if (g_openCb) g_openCb("");
     Serial.printf("OK CLEAR_USER %d\n", removed);
     return;
   }
