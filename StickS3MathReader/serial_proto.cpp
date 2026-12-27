@@ -9,9 +9,12 @@ namespace SerialProto {
 static OpenDocCallback g_openCb = nullptr;
 static DisplayCallback g_displayCb = nullptr;
 static FixCallback g_fixCb = nullptr;
+static WallpaperCallback g_wpCb = nullptr;
+static SimpleCallback g_clearWpCb = nullptr;
+static PetToggleCallback g_petCb = nullptr;
 static String g_lineBuf;
 static bool g_receivingRaw = false;
-static bool g_rawIsDisplay = false;
+static uint8_t g_rawMode = 0; // 0=PUT, 1=DISPLAY, 2=WALLPAPER
 static String g_putName;
 static size_t g_putExpected = 0;
 static size_t g_putGot = 0;
@@ -20,6 +23,7 @@ static uint32_t g_lastRawMs = 0;
 
 static constexpr uint32_t RAW_TIMEOUT_MS = 10000;
 static constexpr size_t MAX_RAW_BYTES = 400000;
+static constexpr size_t MAX_WP_BYTES  = 96000;
 
 static void abortRaw() {
   if (g_putBuf) {
@@ -37,6 +41,12 @@ void init(OpenDocCallback openCb, DisplayCallback displayCb, FixCallback fixCb) 
   g_displayCb = std::move(displayCb);
   g_fixCb = std::move(fixCb);
   g_lineBuf.reserve(128);
+}
+
+void setWallpaperCallbacks(WallpaperCallback wpCb, SimpleCallback clearWpCb, PetToggleCallback petCb) {
+  g_wpCb = std::move(wpCb);
+  g_clearWpCb = std::move(clearWpCb);
+  g_petCb = std::move(petCb);
 }
 
 static void handleCommand(const String& cmdLine) {
@@ -103,6 +113,44 @@ static void handleCommand(const String& cmdLine) {
     return;
   }
 
+  if (line.equalsIgnoreCase("CLEAR_WP")) {
+    Storage::deleteWallpaper();
+    if (g_clearWpCb) g_clearWpCb();
+    Serial.println("OK CLEAR_WP");
+    return;
+  }
+
+  if (line.startsWith("PET ") || line.startsWith("pet ")) {
+    bool en = (line.substring(4).toInt() != 0);
+    if (g_petCb) g_petCb(en);
+    Serial.printf("OK PET %d\n", en ? 1 : 0);
+    return;
+  }
+
+  if (line.startsWith("WALLPAPER ") || line.startsWith("wallpaper ")) {
+    long byteLen = line.substring(10).toInt();
+    if (byteLen <= 0 || (size_t)byteLen > MAX_WP_BYTES) {
+      Serial.println("ERR BAD_LEN");
+      return;
+    }
+    abortRaw();
+    uint8_t* buf = (uint8_t*)heap_caps_malloc((size_t)byteLen + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) buf = (uint8_t*)malloc((size_t)byteLen + 1);
+    if (!buf) {
+      Serial.println("ERR OOM");
+      return;
+    }
+    g_rawMode = 2;
+    g_putName = "wallpaper.jpg";
+    g_putBuf = buf;
+    g_putExpected = (size_t)byteLen;
+    g_putGot = 0;
+    g_lastRawMs = millis();
+    g_receivingRaw = true;
+    Serial.println("READY");
+    return;
+  }
+
   if (line.startsWith("PUT ") || line.startsWith("put ") ||
       line.startsWith("DISPLAY ") || line.startsWith("display ")) {
     bool isDisp = (line.startsWith("DISPLAY ") || line.startsWith("display "));
@@ -126,7 +174,7 @@ static void handleCommand(const String& cmdLine) {
       Serial.println("ERR OOM");
       return;
     }
-    g_rawIsDisplay = isDisp;
+    g_rawMode = isDisp ? 1 : 0;
     g_putName = isDisp ? rawName : Storage::sanitizeName(rawName);
     g_putBuf = buf;
     g_putExpected = (size_t)byteLen;
@@ -182,18 +230,32 @@ void tick() {
       }
       if (g_putGot >= g_putExpected) {
         g_putBuf[g_putExpected] = '\0';
-        String norm = FontMgr::normalizeVietnameseUtf8(String((const char*)g_putBuf, g_putExpected));
-        String name = g_putName;
-        bool isDisp = g_rawIsDisplay;
-        abortRaw();
-        if (isDisp) {
-          if (g_displayCb) g_displayCb(name, norm);
-          Serial.printf("OK DISPLAY %s %lu\n", name.c_str(), (unsigned long)norm.length());
-        } else if (Storage::writeDoc(name, norm)) {
-          if (g_openCb) g_openCb(name);
-          Serial.printf("OK PUT %s %lu\n", name.c_str(), (unsigned long)norm.length());
+        uint8_t mode = g_rawMode;
+        if (mode == 2) {
+          size_t len = g_putExpected;
+          uint8_t* wpBuf = g_putBuf;
+          g_putBuf = nullptr;
+          abortRaw();
+          if (Storage::saveWallpaper(wpBuf, len)) {
+            if (g_wpCb) g_wpCb(wpBuf, len);
+            Serial.printf("OK WALLPAPER %lu\n", (unsigned long)len);
+          } else {
+            Serial.println("ERR WP_WRITE_FAIL");
+          }
+          free(wpBuf);
         } else {
-          Serial.println("ERR WRITE_FAIL");
+          String norm = FontMgr::normalizeVietnameseUtf8(String((const char*)g_putBuf, g_putExpected));
+          String name = g_putName;
+          abortRaw();
+          if (mode == 1) {
+            if (g_displayCb) g_displayCb(name, norm);
+            Serial.printf("OK DISPLAY %s %lu\n", name.c_str(), (unsigned long)norm.length());
+          } else if (Storage::writeDoc(name, norm)) {
+            if (g_openCb) g_openCb(name);
+            Serial.printf("OK PUT %s %lu\n", name.c_str(), (unsigned long)norm.length());
+          } else {
+            Serial.println("ERR WRITE_FAIL");
+          }
         }
       }
     } else {

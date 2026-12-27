@@ -8,6 +8,9 @@ namespace Storage {
 
 static const char* DOCS_DIR = "/docs";
 static const char* TMP_PATH = "/docs/.tmp_write";
+static const char* WP_PATH  = "/wallpaper.jpg";
+static const char* WP_TMP   = "/wallpaper.tmp";
+static constexpr size_t MAX_WP_BYTES = 96 * 1024;
 static const char* PREFS_NS      = "s3reader";
 static const char* LINK_PREFS_NS = "s3link";
 static constexpr size_t MAX_DOC_BYTES  = 400 * 1024; // 400 KB per essay (layout lives in 8 MB PSRAM!)
@@ -177,6 +180,62 @@ bool deleteDoc(const String& name) {
   return LittleFS.remove(docPath(safe));
 }
 
+bool hasWallpaper() {
+  return g_fsReady && LittleFS.exists(WP_PATH);
+}
+
+bool saveWallpaper(const uint8_t* data, size_t len) {
+  if (!g_fsReady || !data || len == 0 || len > MAX_WP_BYTES) return false;
+  int bat = M5.Power.getBatteryLevel();
+  bool charging = (M5.Power.isCharging() == m5::Power_Class::is_charging);
+  if (bat >= 0 && bat < 8 && !charging) return false;
+
+  size_t existingSz = 0;
+  if (LittleFS.exists(WP_PATH)) {
+    File ef = LittleFS.open(WP_PATH, "r");
+    if (ef) { existingSz = ef.size(); ef.close(); }
+  }
+  size_t freeBytes = (totalBytes() > usedBytes()) ? (totalBytes() - usedBytes()) : 0;
+  if (freeBytes + existingSz < len + MIN_FREE_BYTES) return false;
+
+  if (LittleFS.exists(WP_TMP)) LittleFS.remove(WP_TMP);
+  File f = LittleFS.open(WP_TMP, "w");
+  if (!f) return false;
+  size_t written = f.write(data, len);
+  f.flush();
+  f.close();
+  if (written != len) {
+    LittleFS.remove(WP_TMP);
+    return false;
+  }
+  if (LittleFS.exists(WP_PATH)) LittleFS.remove(WP_PATH);
+  if (!LittleFS.rename(WP_TMP, WP_PATH)) {
+    LittleFS.remove(WP_TMP);
+    return false;
+  }
+  return true;
+}
+
+bool loadWallpaper(std::vector<uint8_t>& out) {
+  out.clear();
+  if (!g_fsReady || !LittleFS.exists(WP_PATH)) return false;
+  File f = LittleFS.open(WP_PATH, "r");
+  if (!f) return false;
+  size_t sz = f.size();
+  if (sz == 0 || sz > MAX_WP_BYTES) { f.close(); return false; }
+  out.resize(sz);
+  size_t got = f.read(out.data(), sz);
+  f.close();
+  if (got != sz) { out.clear(); return false; }
+  return true;
+}
+
+bool deleteWallpaper() {
+  if (!g_fsReady) return false;
+  if (!LittleFS.exists(WP_PATH)) return true;
+  return LittleFS.remove(WP_PATH);
+}
+
 size_t totalBytes() {
   return g_fsReady ? LittleFS.totalBytes() : 0;
 }
@@ -193,6 +252,7 @@ void loadSettings(AppSettings& s) {
   s.theme         = p.getUChar("theme", THEME_DARK);
   s.brightnessIdx = p.getUChar("bri", 3);
   s.showStatusBar = p.getBool("bar", true);
+  s.showPet       = p.getBool("pet", true);
   s.lastDoc       = p.getString("doc", "");
   s.lastScrollY   = p.getInt("sy", 0);
   p.end();
@@ -212,6 +272,7 @@ void saveSettings(const AppSettings& s) {
       s.theme         == g_lastSaved.theme &&
       s.brightnessIdx == g_lastSaved.brightnessIdx &&
       s.showStatusBar == g_lastSaved.showStatusBar &&
+      s.showPet       == g_lastSaved.showPet &&
       s.lastDoc       == g_lastSaved.lastDoc &&
       s.lastScrollY   == g_lastSaved.lastScrollY) {
     return;
@@ -224,6 +285,7 @@ void saveSettings(const AppSettings& s) {
   if (!g_hasCachedCfg || s.theme         != g_lastSaved.theme)         p.putUChar("theme", s.theme);
   if (!g_hasCachedCfg || s.brightnessIdx != g_lastSaved.brightnessIdx) p.putUChar("bri", s.brightnessIdx);
   if (!g_hasCachedCfg || s.showStatusBar != g_lastSaved.showStatusBar) p.putBool("bar", s.showStatusBar);
+  if (!g_hasCachedCfg || s.showPet       != g_lastSaved.showPet)       p.putBool("pet", s.showPet);
   if (!g_hasCachedCfg || s.lastDoc       != g_lastSaved.lastDoc)       p.putString("doc", s.lastDoc);
   if (!g_hasCachedCfg || s.lastScrollY   != g_lastSaved.lastScrollY)   p.putInt("sy", s.lastScrollY);
   p.end();

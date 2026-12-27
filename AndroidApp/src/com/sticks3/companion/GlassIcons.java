@@ -17,7 +17,7 @@ public class GlassIcons {
     public enum Kind {
         AI, DOC, MIC, SETTINGS, CONNECT, WRENCH,
         SEND, SAVE, FILE, REFRESH, TRASH, OPEN,
-        PLAY, TEXT, SEARCH, KEY, UPLOAD, DOWNLOAD, CHIP
+        PLAY, TEXT, SEARCH, KEY, UPLOAD, DOWNLOAD, CHIP, IMAGE
     }
 
     public static Drawable get(Context ctx, Kind kind, int tintColor, int sizeDp) {
@@ -30,7 +30,7 @@ public class GlassIcons {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setColor(tintColor);
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1.9f * s);
+        p.setStrokeWidth(1.75f * s);
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
 
@@ -202,6 +202,18 @@ public class GlassIcons {
                 c.drawLine(3.5f * s, 14 * s, 7 * s, 14 * s, p);
                 c.drawLine(17 * s, 10 * s, 20.5f * s, 10 * s, p);
                 c.drawLine(17 * s, 14 * s, 20.5f * s, 14 * s, p);
+                break;
+            }
+            case IMAGE: {
+                c.drawRoundRect(new RectF(3.5f * s, 5 * s, 20.5f * s, 19 * s), 2.5f * s, 2.5f * s, p);
+                c.drawCircle(8.5f * s, 9.5f * s, 1.6f * s, f);
+                Path mt = new Path();
+                mt.moveTo(4.5f * s, 17.5f * s);
+                mt.lineTo(10 * s, 12.2f * s);
+                mt.lineTo(13.5f * s, 15.6f * s);
+                mt.lineTo(16.2f * s, 12.8f * s);
+                mt.lineTo(19.5f * s, 17.5f * s);
+                c.drawPath(mt, p);
                 break;
             }
         }

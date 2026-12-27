@@ -12,6 +12,8 @@ using StatusCallback       = std::function<void(const String& status)>;
 using FixCallback          = std::function<void(uint8_t mode)>;
 using DocNameCallback      = std::function<void(const String& docName)>;
 using ListDocsCallback     = std::function<void()>;
+using WallpaperCallback    = std::function<void(const uint8_t* data, size_t len)>;
+using PetToggleCallback    = std::function<void(bool enabled)>;
 
 void setTextReceivedCallback(TextReceivedCallback cb);
 void setRemoteMicCallback(RemoteMicCallback cb);
@@ -21,6 +23,9 @@ void setOpenDocCallback(DocNameCallback cb);
 void setDeleteDocCallback(DocNameCallback cb);
 void setListDocsCallback(ListDocsCallback cb);
 void setClearUserDocsCallback(ListDocsCallback cb);
+void setWallpaperCallback(WallpaperCallback cb);
+void setClearWallpaperCallback(ListDocsCallback cb);
+void setPetToggleCallback(PetToggleCallback cb);
 void sendDocList(const String& payload);
 void notifyBattery(int batteryPct, bool isCharging);
 

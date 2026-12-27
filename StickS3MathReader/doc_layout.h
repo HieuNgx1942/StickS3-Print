@@ -125,6 +125,14 @@ void render(M5Canvas& canvas, const DocumentLayout& doc,
             bool panModeActive, const char* toastMsg = nullptr,
             const char* aiStatusMsg = nullptr, uint8_t animPhase = 0);
 
+// Render shared top status bar + optional toast pill (reused by Idle screen)
+void renderStatusBar(M5Canvas& canvas, int viewportW, int viewportH,
+                     const ThemeColors& theme, const char* titleText,
+                     int scrollPct, bool showScrollPct,
+                     bool wifiActive, int batteryPct, bool isCharging,
+                     bool panModeActive, const char* toastMsg = nullptr,
+                     const char* aiStatusMsg = nullptr, uint8_t animPhase = 0);
+
 // Return max allowed scrollY / scrollX
 int32_t maxScrollY(const DocumentLayout& doc);
 int32_t maxScrollX(const DocumentLayout& doc);

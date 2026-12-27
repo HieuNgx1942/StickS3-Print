@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -76,6 +77,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private static final int REQ_AI_FILE        = 105;
     private static final int REQ_EXPORT_SESSION = 106;
     private static final int REQ_IMPORT_SESSION = 107;
+    private static final int REQ_WALLPAPER      = 108;
 
     private static final String PREFS = "sticks3_prefs";
     private static final String KEY_AUTO_MODE     = "auto_mode";
@@ -83,6 +85,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private static final String KEY_VOICE_ROUTE   = "voice_route";
     private static final String KEY_KEEP_SCREEN   = "keep_screen";
     private static final String KEY_AI_SITE       = "ai_site";
+    private static final String KEY_SHOW_PET      = "show_pet";
 
     private static final int MAX_DOC_BYTES = 395000;
 
@@ -95,6 +98,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private PowerManager.WakeLock wakeLock;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    private View vStatusDot;
     private TextView tvStatus;
     private TextView tvTopAiPill;
     private Button btnConn;
@@ -103,8 +107,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
     // Tab 0: AI
     private WebView webView;
-    private Switch swSaveWeb;
-    private Switch swAutoPushWeb;
+    private boolean saveWebToFlash = false;
     private TextView tvWebInfo;
     private Uri pendingAutoUploadUri = null;
     private ValueCallback<Uri[]> webFileCallback = null;
@@ -113,7 +116,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     // Tab 1: Tài liệu
     private TextView tvDocFile;
     private EditText etDocPreview;
-    private Switch swAutoSendDoc;
+    private boolean autoSendDoc = false;
     private String selectedDocName = "Tai_lieu.md";
     private TextView tvS3Storage;
     private GlassUi.GlassBar s3StorageBar;
@@ -128,7 +131,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private EditText etQuery;
     private TextView tvSearchStatus;
     private EditText etPasteTitle, etPasteBody;
-    private Switch swSavePaste;
+    private boolean savePasteToFlash = false;
     private File lastWavFile;
     private short[] lastPcm;
     private int lastSampleRate = 16000;
@@ -154,6 +157,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private int voiceRoute = 0;
     private int aiSite = 0;
     private boolean keepScreenOn = true;
+    private boolean showPetOnS3 = true;
+    private Switch swShowPet;
     private String lastRecognizedQuery = "";
     private volatile boolean voiceStreamingActive = false;
     private final AtomicBoolean partialSttBusy = new AtomicBoolean(false);
@@ -177,14 +182,16 @@ public class MainActivity extends Activity implements BleManager.Listener {
         if (tvStatus == null) return;
         if (ble != null && ble.isConnected()) {
             if (lastBatPct >= 0) {
-                tvStatus.setText("Đã nối • Pin " + lastBatPct + "%" + (lastBatCharging ? " (sạc)" : ""));
+                tvStatus.setText("Pin " + lastBatPct + "%" + (lastBatCharging ? " • đang sạc" : ""));
             } else {
-                tvStatus.setText("Đã kết nối StickS3");
+                tvStatus.setText("Đã kết nối");
             }
             tvStatus.setTextColor(GlassUi.C_OK);
+            if (vStatusDot != null) vStatusDot.setBackground(GlassUi.statusDot(this, GlassUi.C_OK));
         } else {
             tvStatus.setText("Chưa kết nối");
             tvStatus.setTextColor(GlassUi.C_MUTED);
+            if (vStatusDot != null) vStatusDot.setBackground(GlassUi.statusDot(this, GlassUi.C_SUBTLE));
         }
     }
 
@@ -197,6 +204,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
         voiceRoute = prefs.getInt(KEY_VOICE_ROUTE, 0);
         aiSite = prefs.getInt(KEY_AI_SITE, 0);
         keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN, true);
+        showPetOnS3 = prefs.getBoolean(KEY_SHOW_PET, true);
 
         hotUpdater = new HotUpdater(this);
         hotConfig = hotUpdater.loadConfig();
@@ -328,53 +336,57 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     // =========================================================================
-    // Mica / Liquid Glass Shell (Tabs: AI | Tài liệu | Giọng nói | Hệ thống)
+    // Obsidian Smoked Mica Shell (Minimal Header + Bottom Navigation)
     // =========================================================================
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(GlassUi.micaBackground());
 
-        // Top glass header bar
+        // Minimal Top Header (56dp)
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setBackground(GlassUi.glassRect(this, GlassUi.C_GLASS_BAR, 0, GlassUi.C_BORDER, 0));
-        top.setPadding(dp(14), dp(10), dp(12), dp(8));
+        top.setBackground(GlassUi.barBg(this, true));
+        top.setPadding(dp(16), dp(10), dp(14), dp(10));
         top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setMinimumHeight(dp(56));
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         titleCol.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView tvTitle = GlassUi.text(this, "StickS3", 16f, GlassUi.C_TEXT, true);
-        tvStatus = GlassUi.text(this, "Chưa kết nối", 11.0f, GlassUi.C_MUTED, false);
+        TextView tvTitle = GlassUi.text(this, "StickS3", 16.5f, GlassUi.C_TEXT, true);
+        LinearLayout statusLine = new LinearLayout(this);
+        statusLine.setOrientation(LinearLayout.HORIZONTAL);
+        statusLine.setGravity(Gravity.CENTER_VERTICAL);
+        statusLine.setPadding(0, dp(1), 0, 0);
+        vStatusDot = new View(this);
+        vStatusDot.setBackground(GlassUi.statusDot(this, GlassUi.C_SUBTLE));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dotLp.rightMargin = dp(5);
+        statusLine.addView(vStatusDot, dotLp);
+        tvStatus = GlassUi.text(this, "Chưa kết nối", 11.2f, GlassUi.C_MUTED, false);
         tvStatus.setSingleLine(true);
+        statusLine.addView(tvStatus);
         titleCol.addView(tvTitle);
-        titleCol.addView(tvStatus);
+        titleCol.addView(statusLine);
 
         LinearLayout centerSlot = new LinearLayout(this);
         centerSlot.setGravity(Gravity.CENTER);
-        centerSlot.setPadding(dp(6), 0, dp(6), 0);
+        centerSlot.setPadding(dp(8), 0, dp(8), 0);
         centerSlot.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tvTopAiPill = GlassUi.text(this, "", 10.5f, GlassUi.C_TEXT, true);
         tvTopAiPill.setSingleLine(true);
         tvTopAiPill.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tvTopAiPill.setGravity(Gravity.CENTER);
-        tvTopAiPill.setBackground(GlassUi.glassRect(this, GlassUi.C_GLASS_SUB, 12, GlassUi.C_BORDER, 1));
-        tvTopAiPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        tvTopAiPill.setBackground(GlassUi.glassRect(this, GlassUi.C_SURFACE_BTN, 99, 0x30FFFFFF, 1));
+        tvTopAiPill.setPadding(dp(10), dp(4), dp(10), dp(4));
         tvTopAiPill.setVisibility(View.GONE);
         centerSlot.addView(tvTopAiPill);
 
-        Button btnFix = GlassUi.button(
-            this, "Sửa", 0x14FFFFFF, GlassUi.C_TEXT, GlassUi.C_BORDER,
-            GlassIcons.Kind.WRENCH, true, this::showFixDialog);
-        LinearLayout.LayoutParams fixLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fixLp.rightMargin = dp(6);
-
         btnConn = GlassUi.button(
-            this, "Kết nối", GlassUi.C_ACC, GlassUi.C_DARK_TXT, 0x44FFFFFF,
+            this, "Kết nối", GlassUi.C_ACC, GlassUi.C_DARK_TXT, 0x33FFFFFF,
             GlassIcons.Kind.CONNECT, true, () -> {
                 if (ble.isConnected()) {
                     ble.disconnect();
@@ -382,21 +394,32 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     requestNeededPermissions();
                 }
             });
+        btnConn.setBackground(GlassUi.btnBg(this, GlassUi.C_ACC, 0x33FFFFFF, 99));
+        btnConn.setPadding(dp(13), dp(7), dp(13), dp(7));
 
         top.addView(titleCol);
         top.addView(centerSlot);
-        top.addView(btnFix, fixLp);
         top.addView(btnConn);
         root.addView(top);
 
-        // Glass segmented tab bar
-        LinearLayout tabWrap = new LinearLayout(this);
-        tabWrap.setOrientation(LinearLayout.HORIZONTAL);
-        tabWrap.setBackground(GlassUi.glassRect(this, 0x880B1322, 14, GlassUi.C_BORDER, 1));
-        tabWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
-        LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        twLp.setMargins(dp(10), dp(4), dp(10), dp(6));
+        // Full-height Content Frame
+        FrameLayout content = new FrameLayout(this);
+        content.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        tabViews[0] = buildAiTab();
+        tabViews[1] = buildDocTab();
+        tabViews[2] = buildVoiceTab();
+        tabViews[3] = buildSystemTab();
+        for (View v : tabViews) content.addView(v);
+        root.addView(content);
+
+        // Sleek Bottom Navigation Bar
+        LinearLayout navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setBackground(GlassUi.barBg(this, false));
+        navBar.setPadding(dp(10), dp(7), dp(10), dp(8));
+        navBar.setGravity(Gravity.CENTER_VERTICAL);
 
         String[] labels = {"AI", "Tài liệu", "Giọng nói", "Hệ thống"};
         GlassIcons.Kind[] icons = {
@@ -411,31 +434,22 @@ public class MainActivity extends Activity implements BleManager.Listener {
             b.setText(labels[i]);
             b.setAllCaps(false);
             b.setSingleLine(true);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             b.setMinHeight(0);
             b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(7), dp(4), dp(7));
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setStateListAnimator(null);
+            b.setPadding(dp(4), dp(6), dp(4), dp(6));
             b.setTag(icons[i]);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(dp(2), 0, dp(2), 0);
+            lp.setMargins(dp(3), 0, dp(3), 0);
             b.setLayoutParams(lp);
             b.setOnClickListener(v -> switchTab(idx));
             tabBtns[i] = b;
-            tabWrap.addView(b);
+            navBar.addView(b);
         }
-        root.addView(tabWrap, twLp);
-
-        // Content container
-        FrameLayout content = new FrameLayout(this);
-        content.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        tabViews[0] = buildAiTab();
-        tabViews[1] = buildDocTab();
-        tabViews[2] = buildVoiceTab();
-        tabViews[3] = buildSystemTab();
-        for (View v : tabViews) content.addView(v);
-        root.addView(content);
+        root.addView(navBar);
 
         setContentView(root);
         switchTab(0);
@@ -445,14 +459,14 @@ public class MainActivity extends Activity implements BleManager.Listener {
         for (int i = 0; i < 4; i++) {
             boolean active = (i == idx);
             tabViews[i].setVisibility(active ? View.VISIBLE : View.GONE);
-            tabBtns[i].setBackground(GlassUi.tabBg(this, active));
+            tabBtns[i].setBackground(GlassUi.navPillBg(this, active));
             int fg = active ? GlassUi.C_TEXT : GlassUi.C_MUTED;
             tabBtns[i].setTextColor(fg);
             tabBtns[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
             GlassIcons.Kind kind = (GlassIcons.Kind) tabBtns[i].getTag();
-            Drawable ic = GlassIcons.get(this, kind, fg, 14);
+            Drawable ic = GlassIcons.get(this, kind, fg, 18);
             tabBtns[i].setCompoundDrawables(null, ic, null, null);
-            tabBtns[i].setCompoundDrawablePadding(dp(2));
+            tabBtns[i].setCompoundDrawablePadding(dp(3));
         }
         if (idx == 1 && isS3Available()) {
             refreshS3DocList();
@@ -591,110 +605,128 @@ public class MainActivity extends Activity implements BleManager.Listener {
         AiSessionCache.cleanupLegacyCorruptCookiesOnce(this, () -> webView.loadUrl(getAiSiteUrl(aiSite)));
         box.addView(webView);
 
-        tvWebInfo = GlassUi.text(this, "Sẵn sàng", 11f, GlassUi.C_MUTED, false);
-        tvWebInfo.setBackgroundColor(GlassUi.C_GLASS_BAR);
-        tvWebInfo.setPadding(dp(12), dp(5), dp(12), dp(2));
-        box.addView(tvWebInfo);
+        // Floating 2-tier Glass Dock (clean, uncluttered)
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setBackground(GlassUi.barBg(this, false));
+        dock.setPadding(dp(12), dp(8), dp(12), dp(9));
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(GlassUi.C_GLASS_BAR);
-        bar.setPadding(dp(8), dp(5), dp(8), dp(9));
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        // Tier 1: Status caption + compact pill toggles
+        LinearLayout tier1 = new LinearLayout(this);
+        tier1.setOrientation(LinearLayout.HORIZONTAL);
+        tier1.setGravity(Gravity.CENTER_VERTICAL);
+        tier1.setPadding(dp(2), 0, dp(2), dp(8));
 
-        Button bPhoneMic = GlassUi.button(this, "Nói", 0x22FFFFFF, GlassUi.C_TEXT, GlassUi.C_BORDER,
-            GlassIcons.Kind.MIC, true, () -> startPhoneSpeech(0));
-        Button bS3Mic = GlassUi.button(this, "S3", 0x22FFFFFF, GlassUi.C_TEXT, GlassUi.C_BORDER,
-            GlassIcons.Kind.CHIP, true, () -> {
-                ble.triggerRemoteMic();
-                tvWebInfo.setText("Đang gọi micro S3...");
-            });
-        Button bFileAi = GlassUi.button(this, "Tệp", 0x22FFFFFF, GlassUi.C_TEXT, GlassUi.C_BORDER,
-            GlassIcons.Kind.FILE, true, () -> {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                startActivityForResult(i, REQ_AI_FILE);
-            });
+        tvWebInfo = GlassUi.text(this, "Sẵn sàng", 11.2f, GlassUi.C_MUTED, false);
+        tvWebInfo.setSingleLine(true);
+        tvWebInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tier1.addView(tvWebInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        swAutoPushWeb = GlassUi.glassSwitch(this, "Tự gửi", autoPushWeb);
-        swAutoPushWeb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        swAutoPushWeb.setOnCheckedChangeListener((b, ch) -> {
+        TextView pillAuto = GlassUi.pillToggle(this, "Tự gửi", autoPushWeb, ch -> {
             autoPushWeb = ch;
             prefs.edit().putBoolean(KEY_AUTO_PUSH_WEB, ch).apply();
             if (webView != null) {
                 webView.evaluateJavascript("if(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + ch + ");", null);
             }
         });
+        LinearLayout.LayoutParams p1Lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p1Lp.leftMargin = dp(8);
+        tier1.addView(pillAuto, p1Lp);
 
-        swSaveWeb = GlassUi.glassSwitch(this, "Lưu", false);
-        swSaveWeb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        TextView pillSave = GlassUi.pillToggle(this, "Lưu", saveWebToFlash, ch -> saveWebToFlash = ch);
+        LinearLayout.LayoutParams p2Lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p2Lp.leftMargin = dp(6);
+        tier1.addView(pillSave, p2Lp);
+        dock.addView(tier1);
 
-        Button bPush = GlassUi.button(this, "Gửi", GlassUi.C_ACC, GlassUi.C_DARK_TXT, 0x33FFFFFF,
-            GlassIcons.Kind.SEND, true, this::extractGeminiAndSend);
+        // Tier 2: 4 balanced action buttons
+        LinearLayout tier2 = new LinearLayout(this);
+        tier2.setOrientation(LinearLayout.HORIZONTAL);
+        tier2.setGravity(Gravity.CENTER_VERTICAL);
 
-        bar.addView(bPhoneMic, weightLp(0.85f, 36));
-        bar.addView(bS3Mic, weightLp(0.75f, 36));
-        bar.addView(bFileAi, weightLp(0.8f, 36));
-        bar.addView(swAutoPushWeb, wrapLp(4));
-        bar.addView(swSaveWeb, wrapLp(4));
-        bar.addView(bPush, weightLp(0.85f, 36));
-        box.addView(bar);
+        tier2.addView(GlassUi.secondaryBtn(this, "Nói", GlassIcons.Kind.MIC, () -> startPhoneSpeech(0)), rowBtnLp(1f, 40, 0, 4));
+        tier2.addView(GlassUi.secondaryBtn(this, "Mic S3", GlassIcons.Kind.CHIP, () -> {
+            ble.triggerRemoteMic();
+            tvWebInfo.setText("Đang gọi micro S3...");
+        }), rowBtnLp(1.05f, 40, 4, 4));
+        tier2.addView(GlassUi.secondaryBtn(this, "Tệp", GlassIcons.Kind.FILE, () -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_AI_FILE);
+        }), rowBtnLp(0.95f, 40, 4, 4));
+        tier2.addView(GlassUi.primaryBtn(this, "Gửi S3", GlassIcons.Kind.SEND, this::extractGeminiAndSend), rowBtnLp(1.1f, 40, 4, 0));
+
+        dock.addView(tier2);
+        box.addView(dock);
         return box;
     }
 
     // =========================================================================
-    // Tab 1: Tài liệu & Bộ nhớ S3
+    // Tab 1: Tài liệu & Bộ nhớ StickS3
     // =========================================================================
     private View buildDocTab() {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), dp(8), dp(12), dp(18));
+        col.setPadding(dp(16), dp(14), dp(16), dp(22));
 
-        LinearLayout c = GlassUi.card(this, "Tài liệu");
-        Button pick = GlassUi.primaryBtn(this, "Chọn tệp", GlassIcons.Kind.FILE, () -> {
+        // Card 1: Gửi tài liệu
+        LinearLayout c = GlassUi.card(this, "Gửi tài liệu");
+
+        LinearLayout pickRow = new LinearLayout(this);
+        pickRow.setOrientation(LinearLayout.HORIZONTAL);
+        pickRow.setGravity(Gravity.CENTER_VERTICAL);
+        pickRow.addView(GlassUi.primaryBtn(this, "Chọn tệp", GlassIcons.Kind.FILE, () -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
             startActivityForResult(i, REQ_DOC);
-        });
-        c.addView(pick, matchWrapLp(0, 4));
+        }), rowBtnLp(1f, 42, 0, 8));
+        pickRow.addView(GlassUi.pillToggle(this, "Tự gửi", autoSendDoc, ch -> autoSendDoc = ch));
+        c.addView(pickRow);
 
-        swAutoSendDoc = GlassUi.glassSwitch(this, "Tự gửi sau khi chọn", false);
-        c.addView(swAutoSendDoc);
-
-        tvDocFile = GlassUi.text(this, "Hỗ trợ docx, xlsx, pptx, doc, xls, ppt, odt, rtf, csv, html, txt, md", 11.2f, GlassUi.C_MUTED, false);
-        tvDocFile.setPadding(0, dp(2), 0, dp(2));
+        tvDocFile = GlassUi.text(this, "DOCX, XLSX, PPTX, ODT, RTF, CSV, HTML, TXT, MD", 11.2f, GlassUi.C_MUTED, false);
+        tvDocFile.setPadding(0, dp(10), 0, dp(2));
         c.addView(tvDocFile);
 
         etDocPreview = GlassUi.edit(this, "Xem trước nội dung...", true);
-        etDocPreview.setMinLines(8);
+        etDocPreview.setMinLines(3);
+        etDocPreview.setMaxLines(6);
         c.addView(etDocPreview);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(9), 0, 0);
-        row.addView(GlassUi.successBtn(this, "In RAM", GlassIcons.Kind.SEND, () -> pushToStickS3(selectedDocName, etDocPreview.getText().toString(), false)), weightLp(1f, 40));
-        row.addView(GlassUi.warnBtn(this, "Lưu S3", GlassIcons.Kind.SAVE, () -> pushToStickS3(selectedDocName, etDocPreview.getText().toString(), true)), weightLp(1f, 40));
-        row.addView(GlassUi.primaryBtn(this, "Hỏi AI", GlassIcons.Kind.AI, () -> sendDocTextToAi(selectedDocName, etDocPreview.getText().toString())), weightLp(1f, 40));
+        row.setPadding(0, dp(12), 0, 0);
+        row.addView(GlassUi.primaryBtn(this, "In RAM", GlassIcons.Kind.SEND, () -> pushToStickS3(selectedDocName, etDocPreview.getText().toString(), false)), rowBtnLp(1f, 42, 0, 4));
+        row.addView(GlassUi.secondaryBtn(this, "Lưu S3", GlassIcons.Kind.SAVE, () -> pushToStickS3(selectedDocName, etDocPreview.getText().toString(), true)), rowBtnLp(1f, 42, 4, 4));
+        row.addView(GlassUi.secondaryBtn(this, "Hỏi AI", GlassIcons.Kind.AI, () -> sendDocTextToAi(selectedDocName, etDocPreview.getText().toString())), rowBtnLp(1f, 42, 4, 0));
         c.addView(row);
         col.addView(c);
 
-        // Card 2: Bộ nhớ S3
-        LinearLayout fm = GlassUi.card(this, "Bộ nhớ S3");
+        // Card 2: Bộ nhớ StickS3 (clean header + divider-separated rows)
+        LinearLayout fm = GlassUi.card(this, null);
+
+        LinearLayout fmHeader = new LinearLayout(this);
+        fmHeader.setOrientation(LinearLayout.HORIZONTAL);
+        fmHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView fmTitle = GlassUi.text(this, "Bộ nhớ StickS3", 14f, GlassUi.C_TEXT, true);
+        fmHeader.addView(fmTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button bRef = GlassUi.ghostBtn(this, "Làm mới", GlassIcons.Kind.REFRESH, true, this::refreshS3DocList);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.rightMargin = dp(6);
+        fmHeader.addView(bRef, brLp);
+        fmHeader.addView(GlassUi.compactDangerBtn(this, "Xoá hết", GlassIcons.Kind.TRASH, this::confirmDeleteUserDocs));
+        fm.addView(fmHeader);
+
         tvS3Storage = GlassUi.text(this, "Chưa tải danh sách", 11.5f, GlassUi.C_MUTED, false);
+        tvS3Storage.setPadding(0, dp(8), 0, 0);
         fm.addView(tvS3Storage);
 
         s3StorageBar = new GlassUi.GlassBar(this);
         fm.addView(s3StorageBar.root);
-
-        LinearLayout fmRow = new LinearLayout(this);
-        fmRow.setOrientation(LinearLayout.HORIZONTAL);
-        fmRow.setPadding(0, 0, 0, dp(8));
-        fmRow.addView(GlassUi.primaryBtn(this, "Làm mới", GlassIcons.Kind.REFRESH, this::refreshS3DocList), weightLp(1f, 38));
-        fmRow.addView(GlassUi.warnBtn(this, "Xoá hết", GlassIcons.Kind.TRASH, this::confirmDeleteUserDocs), weightLp(1f, 38));
-        fm.addView(fmRow);
 
         s3FileListBox = new LinearLayout(this);
         s3FileListBox.setOrientation(LinearLayout.VERTICAL);
@@ -706,29 +738,30 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     // =========================================================================
-    // Tab 2: Giọng nói & Tra nhanh
+    // Tab 2: Giọng nói & Tra nhanh (2 clean cards)
     // =========================================================================
     private View buildVoiceTab() {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), dp(8), dp(12), dp(18));
+        col.setPadding(dp(16), dp(14), dp(16), dp(22));
 
-        LinearLayout c1 = GlassUi.card(this, "Mic S3");
-        tvVoiceStatus = GlassUi.text(this, "Nhấn 2x nút A trên S3 hoặc bấm Thu âm", 11.5f, GlassUi.C_MUTED, false);
+        // Card 1: Giọng nói & Tra nhanh
+        LinearLayout c1 = GlassUi.card(this, "Giọng nói & Tra nhanh");
+        tvVoiceStatus = GlassUi.text(this, "Nhấn 2x nút A trên S3 hoặc bấm Thu âm S3", 11.5f, GlassUi.C_MUTED, false);
         c1.addView(tvVoiceStatus);
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setPadding(0, dp(8), 0, 0);
-        row1.addView(GlassUi.successBtn(this, "Thu âm", GlassIcons.Kind.MIC, () -> {
+        row1.setPadding(0, dp(10), 0, 0);
+        row1.addView(GlassUi.primaryBtn(this, "Thu âm S3", GlassIcons.Kind.MIC, () -> {
             ble.triggerRemoteMic();
             tvVoiceStatus.setText("Đang gọi micro S3...");
-        }), weightLp(1f, 40));
+        }), rowBtnLp(1.2f, 42, 0, 4));
         btnPlayVoice = GlassUi.secondaryBtn(this, "Nghe", GlassIcons.Kind.PLAY, this::playLastVoice);
         btnPlayVoice.setEnabled(false);
-        row1.addView(btnPlayVoice, weightLp(0.9f, 40));
-        btnTranscribeLast = GlassUi.primaryBtn(this, "Dịch chữ", GlassIcons.Kind.TEXT, () -> {
+        row1.addView(btnPlayVoice, rowBtnLp(0.9f, 42, 4, 4));
+        btnTranscribeLast = GlassUi.secondaryBtn(this, "Dịch", GlassIcons.Kind.TEXT, () -> {
             if (lastPcm == null || lastPcm.length < 1600) {
                 toast("Chưa có bản ghi");
                 return;
@@ -748,67 +781,80 @@ public class MainActivity extends Activity implements BleManager.Listener {
             });
         });
         btnTranscribeLast.setEnabled(false);
-        row1.addView(btnTranscribeLast, weightLp(1.1f, 40));
+        row1.addView(btnTranscribeLast, rowBtnLp(0.9f, 42, 4, 0));
         c1.addView(row1);
-        col.addView(c1);
 
-        LinearLayout c2 = GlassUi.card(this, "Tra nhanh");
-        etQuery = GlassUi.edit(this, "Câu hỏi...", false);
-        c2.addView(etQuery);
+        c1.addView(GlassUi.divider(this));
+
+        etQuery = GlassUi.edit(this, "Nhập hoặc nói câu hỏi...", false);
+        c1.addView(etQuery);
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setPadding(0, dp(8), 0, 0);
-        row2.addView(GlassUi.secondaryBtn(this, "Nói", GlassIcons.Kind.MIC, () -> startPhoneSpeech(1)), weightLp(0.9f, 40));
-        row2.addView(GlassUi.primaryBtn(this, "Wiki", GlassIcons.Kind.SEARCH, () -> searchWikiAndSend(etQuery.getText().toString().trim())), weightLp(1f, 40));
-        row2.addView(GlassUi.warnBtn(this, "Hỏi AI", GlassIcons.Kind.AI, this::askOnGeminiTab), weightLp(1f, 40));
-        c2.addView(row2);
-        tvSearchStatus = GlassUi.text(this, "", 11.5f, GlassUi.C_MUTED, false);
-        tvSearchStatus.setPadding(0, dp(4), 0, 0);
-        c2.addView(tvSearchStatus);
-        col.addView(c2);
+        row2.setPadding(0, dp(10), 0, 0);
+        row2.addView(GlassUi.secondaryBtn(this, "Nói", GlassIcons.Kind.MIC, () -> startPhoneSpeech(1)), rowBtnLp(0.9f, 40, 0, 4));
+        row2.addView(GlassUi.secondaryBtn(this, "Wiki", GlassIcons.Kind.SEARCH, () -> searchWikiAndSend(etQuery.getText().toString().trim())), rowBtnLp(0.95f, 40, 4, 4));
+        row2.addView(GlassUi.primaryBtn(this, "Hỏi AI", GlassIcons.Kind.AI, this::askOnGeminiTab), rowBtnLp(1.1f, 40, 4, 0));
+        c1.addView(row2);
 
-        LinearLayout c3 = GlassUi.card(this, "Gửi nhanh");
+        tvSearchStatus = GlassUi.text(this, "", 11.2f, GlassUi.C_MUTED, false);
+        tvSearchStatus.setPadding(0, dp(6), 0, 0);
+        c1.addView(tvSearchStatus);
+        col.addView(c1);
+
+        // Card 2: Soạn & Gửi nhanh
+        LinearLayout c2 = GlassUi.card(this, "Soạn & Gửi nhanh");
         etPasteTitle = GlassUi.edit(this, "Tiêu đề", false);
         etPasteBody = GlassUi.edit(this, "Văn bản hoặc công thức LaTeX...", true);
-        etPasteBody.setMinLines(4);
-        c3.addView(etPasteTitle);
-        c3.addView(etPasteBody);
+        etPasteBody.setMinLines(3);
+        etPasteBody.setMaxLines(6);
+        c2.addView(etPasteTitle);
+        c2.addView(etPasteBody);
 
         LinearLayout row3 = new LinearLayout(this);
         row3.setOrientation(LinearLayout.HORIZONTAL);
         row3.setGravity(Gravity.CENTER_VERTICAL);
-        row3.setPadding(0, dp(8), 0, 0);
-        swSavePaste = GlassUi.glassSwitch(this, "Lưu Flash", false);
-        row3.addView(swSavePaste, weightLp(1f, 38));
-        row3.addView(GlassUi.successBtn(this, "Gửi S3", GlassIcons.Kind.SEND, () ->
-            pushToStickS3(etPasteTitle.getText().toString(), etPasteBody.getText().toString(), swSavePaste.isChecked())), weightLp(1.1f, 40));
-        c3.addView(row3);
-        col.addView(c3);
+        row3.setPadding(0, dp(12), 0, 0);
+        row3.addView(GlassUi.pillToggle(this, "Lưu Flash", savePasteToFlash, ch -> savePasteToFlash = ch));
+        row3.addView(GlassUi.primaryBtn(this, "Gửi S3", GlassIcons.Kind.SEND, () ->
+            pushToStickS3(etPasteTitle.getText().toString(), etPasteBody.getText().toString(), savePasteToFlash)), rowBtnLp(1f, 42, 10, 0));
+        c2.addView(row3);
+        col.addView(c2);
 
         sv.addView(col);
         return sv;
     }
 
     // =========================================================================
-    // Tab 3: Hệ thống (Tự động | Phiên AI | Cập nhật | Cứu hộ & MCP)
+    // Tab 3: Hệ thống (Clean Grouped Settings, 2-col button rows)
     // =========================================================================
     private View buildSystemTab() {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), dp(8), dp(12), dp(18));
+        col.setPadding(dp(16), dp(10), dp(16), dp(24));
 
-        // Card 1: Tự động
-        LinearLayout c1 = GlassUi.card(this, "Tự động");
+        // Card 1: Cài đặt chung
+        col.addView(GlassUi.sectionLabel(this, "Cài đặt chung"));
+        LinearLayout c1 = GlassUi.card(this, null);
+
         swAutoMode = GlassUi.glassSwitch(this, "Tự hỏi AI & gửi S3", autoModeEnabled);
         swAutoMode.setOnCheckedChangeListener((b, ch) -> {
             autoModeEnabled = ch;
             prefs.edit().putBoolean(KEY_AUTO_MODE, ch).apply();
         });
         c1.addView(swAutoMode);
+        c1.addView(GlassUi.divider(this));
 
-        c1.addView(GlassUi.text(this, "Trang AI", 11.5f, GlassUi.C_MUTED, false));
+        swKeepScreen = GlassUi.glassSwitch(this, "Giữ sáng màn hình", keepScreenOn);
+        swKeepScreen.setOnCheckedChangeListener((b, ch) -> {
+            keepScreenOn = ch;
+            prefs.edit().putBoolean(KEY_KEEP_SCREEN, ch).apply();
+            applyKeepScreenFlag();
+        });
+        c1.addView(swKeepScreen);
+        c1.addView(GlassUi.divider(this));
+
         spAiSite = makeGlassSpinner(new String[]{"Gemini Web", "ChatGPT", "Duck.ai"}, aiSite, pos -> {
             if (pos != aiSite) {
                 aiSite = pos;
@@ -819,46 +865,86 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 }
             }
         });
-        c1.addView(spAiSite);
+        c1.addView(GlassUi.settingRow(this, "Trang AI", spAiSite));
+        c1.addView(GlassUi.divider(this));
 
-        TextView lblRoute = GlassUi.text(this, "Xử lý mic S3", 11.5f, GlassUi.C_MUTED, false);
-        lblRoute.setPadding(0, dp(6), 0, 0);
-        c1.addView(lblRoute);
         spVoiceRoute = makeGlassSpinner(new String[]{
-            "STT Offline -> AI -> S3",
-            "STT Offline -> S3",
-            "STT Offline -> Wiki -> S3",
-            "Gửi WAV -> Gemini"
+            "STT -> AI -> S3",
+            "STT -> S3",
+            "STT -> Wiki -> S3",
+            "WAV -> Gemini"
         }, voiceRoute, pos -> {
             voiceRoute = pos;
             prefs.edit().putInt(KEY_VOICE_ROUTE, pos).apply();
         });
-        c1.addView(spVoiceRoute);
-
-        swKeepScreen = GlassUi.glassSwitch(this, "Giữ sáng màn hình", keepScreenOn);
-        swKeepScreen.setOnCheckedChangeListener((b, ch) -> {
-            keepScreenOn = ch;
-            prefs.edit().putBoolean(KEY_KEEP_SCREEN, ch).apply();
-            applyKeepScreenFlag();
-        });
-        c1.addView(swKeepScreen);
+        c1.addView(GlassUi.settingRow(this, "Xử lý mic S3", spVoiceRoute));
         col.addView(c1);
 
+        // Card 1b: Màn hình chờ & Ảnh nền S3
+        col.addView(GlassUi.sectionLabel(this, "Màn hình chờ S3"));
+        LinearLayout cWp = GlassUi.card(this, null);
+        swShowPet = GlassUi.glassSwitch(this, "Hiện Chibi Pet", showPetOnS3);
+        swShowPet.setOnCheckedChangeListener((b, ch) -> {
+            showPetOnS3 = ch;
+            prefs.edit().putBoolean(KEY_SHOW_PET, ch).apply();
+            if (ble != null && ble.isConnected()) {
+                ble.setPetEnabledOnS3(ch);
+                toast(ch ? "Chibi Pet: Bật" : "Chibi Pet: Tắt");
+            } else if (usbHelper != null && usbHelper.hasConnectedStickS3()) {
+                usbHelper.setPetEnabledOverUsb(ch, new UsbStickS3.Callback() {
+                    @Override public void onProgress(String msg) {}
+                    @Override public void onDone(boolean ok, String summary, String log) { toast(summary); }
+                });
+            }
+        });
+        cWp.addView(swShowPet);
+        cWp.addView(GlassUi.divider(this));
+        LinearLayout wpRow = new LinearLayout(this);
+        wpRow.setOrientation(LinearLayout.HORIZONTAL);
+        wpRow.addView(GlassUi.primaryBtn(this, "Chọn ảnh nền", GlassIcons.Kind.IMAGE, () -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("image/*");
+            startActivityForResult(i, REQ_WALLPAPER);
+        }), rowBtnLp(1.25f, 40, 0, 4));
+        wpRow.addView(GlassUi.dangerBtn(this, "Xoá ảnh nền", GlassIcons.Kind.TRASH, () ->
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Xoá ảnh nền?")
+                .setMessage("Quay về nền sao tối mặc định trên StickS3.")
+                .setPositiveButton("Xoá", (d, w) -> {
+                    if (ble != null && ble.isConnected()) {
+                        ble.clearWallpaperOnS3();
+                        toast("Đã xoá ảnh nền");
+                    } else if (usbHelper != null && usbHelper.hasConnectedStickS3()) {
+                        usbHelper.clearWallpaperOverUsb(new UsbStickS3.Callback() {
+                            @Override public void onProgress(String msg) {}
+                            @Override public void onDone(boolean ok, String summary, String log) { toast(summary); }
+                        });
+                    } else {
+                        toast("Chưa kết nối S3");
+                    }
+                })
+                .setNegativeButton("Huỷ", null)
+                .show()), rowBtnLp(1f, 40, 4, 0));
+        cWp.addView(wpRow);
+        col.addView(cWp);
+
         // Card 2: Phiên AI (raw WebView cookie DB backup/restore — safe for Google login)
-        LinearLayout cSess = GlassUi.card(this, "Phiên AI");
+        col.addView(GlassUi.sectionLabel(this, "Phiên AI"));
+        LinearLayout cSess = GlassUi.card(this, null);
         tvSessionInfo = GlassUi.text(this, AiSessionCache.getCacheSummary(this), 11.5f, GlassUi.C_MUTED, false);
         cSess.addView(tvSessionInfo);
 
-        LinearLayout sRow = new LinearLayout(this);
-        sRow.setOrientation(LinearLayout.HORIZONTAL);
-        sRow.setPadding(0, dp(8), 0, 0);
-        sRow.addView(GlassUi.primaryBtn(this, "Lưu", GlassIcons.Kind.SAVE, () ->
+        LinearLayout sRow1 = new LinearLayout(this);
+        sRow1.setOrientation(LinearLayout.HORIZONTAL);
+        sRow1.setPadding(0, dp(10), 0, 0);
+        sRow1.addView(GlassUi.primaryBtn(this, "Lưu phiên", GlassIcons.Kind.SAVE, () ->
             AiSessionCache.backupNow(this, webView, (ok, summary) -> {
                 tvSessionInfo.setText(summary);
                 toast("Đã lưu DB cookie");
-            })), weightLp(1f, 38));
-        sRow.addView(GlassUi.secondaryBtn(this, "Xoá cookie", GlassIcons.Kind.TRASH, () ->
-            new AlertDialog.Builder(this)
+            })), rowBtnLp(1f, 40, 0, 4));
+        sRow1.addView(GlassUi.dangerBtn(this, "Xoá cookie", GlassIcons.Kind.TRASH, () ->
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("Xoá cookie?")
                 .setMessage("Dùng khi Google báo lỗi cookie để đăng nhập lại sạch.")
                 .setPositiveButton("Xoá", (d, w) -> AiSessionCache.clearAllCookies(this, () -> {
@@ -867,38 +953,48 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     toast("Đã xoá sạch cookie");
                 }))
                 .setNegativeButton("Huỷ", null)
-                .show()), weightLp(1.25f, 38));
-        sRow.addView(GlassUi.secondaryBtn(this, "Xuất", GlassIcons.Kind.UPLOAD, () -> {
+                .show()), rowBtnLp(1f, 40, 4, 0));
+        cSess.addView(sRow1);
+
+        LinearLayout sRow2 = new LinearLayout(this);
+        sRow2.setOrientation(LinearLayout.HORIZONTAL);
+        sRow2.setPadding(0, dp(8), 0, 0);
+        sRow2.addView(GlassUi.secondaryBtn(this, "Xuất file", GlassIcons.Kind.UPLOAD, () -> {
             Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("application/zip");
             i.putExtra(Intent.EXTRA_TITLE, "sticks3_ai_db.zip");
             startActivityForResult(i, REQ_EXPORT_SESSION);
-        }), weightLp(0.95f, 38));
-        sRow.addView(GlassUi.secondaryBtn(this, "Nhập", GlassIcons.Kind.DOWNLOAD, () -> {
+        }), rowBtnLp(1f, 40, 0, 4));
+        sRow2.addView(GlassUi.secondaryBtn(this, "Nhập file", GlassIcons.Kind.DOWNLOAD, () -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
             startActivityForResult(i, REQ_IMPORT_SESSION);
-        }), weightLp(0.95f, 38));
-        cSess.addView(sRow);
+        }), rowBtnLp(1f, 40, 4, 0));
+        cSess.addView(sRow2);
         col.addView(cSess);
 
         // Card 3: Cập nhật
-        LinearLayout c2 = GlassUi.card(this, "Cập nhật");
-        tvVersionInfo = GlassUi.text(this, "", 12f, GlassUi.C_TEXT, true);
+        col.addView(GlassUi.sectionLabel(this, "Cập nhật"));
+        LinearLayout c2 = GlassUi.card(this, null);
+        tvVersionInfo = GlassUi.text(this, "", 12.5f, GlassUi.C_TEXT, true);
         refreshVersionLabel();
         c2.addView(tvVersionInfo);
 
+        tvUpdateStatus = GlassUi.text(this, "Nguồn OTA: GitHub Pages 24/7", 11.2f, GlassUi.C_MUTED, false);
+        tvUpdateStatus.setPadding(0, dp(3), 0, 0);
+        c2.addView(tvUpdateStatus);
+
         etUpdateUrl = GlassUi.edit(this, HotUpdater.DEFAULT_OTA_URL, false);
         etUpdateUrl.setText(hotUpdater.getUpdateUrl());
-        c2.addView(etUpdateUrl);
+        etUpdateUrl.setVisibility(View.GONE);
 
         LinearLayout uRow = new LinearLayout(this);
         uRow.setOrientation(LinearLayout.HORIZONTAL);
-        uRow.setPadding(0, dp(8), 0, 0);
-        uRow.addView(GlassUi.successBtn(this, "Kiểm tra", GlassIcons.Kind.REFRESH, () ->
-            checkForUpdates(etUpdateUrl.getText().toString().trim(), false)), weightLp(1.1f, 40));
+        uRow.setPadding(0, dp(10), 0, 0);
+        uRow.addView(GlassUi.primaryBtn(this, "Kiểm tra", GlassIcons.Kind.REFRESH, () ->
+            checkForUpdates(etUpdateUrl.getText().toString().trim(), false)), rowBtnLp(1.2f, 40, 0, 4));
         uRow.addView(GlassUi.secondaryBtn(this, "Mặc định", GlassIcons.Kind.REFRESH, () -> {
             hotUpdater.resetHotToDefault();
             hotUpdater.setUpdateUrl(HotUpdater.DEFAULT_OTA_URL);
@@ -907,10 +1003,15 @@ public class MainActivity extends Activity implements BleManager.Listener {
             injectHotBridge();
             refreshVersionLabel();
             tvUpdateStatus.setText("Đã đặt lại mặc định");
-        }), weightLp(0.95f, 40));
+        }), rowBtnLp(1.05f, 40, 4, 4));
+        uRow.addView(GlassUi.ghostBtn(this, "URL", null, false, () -> {
+            boolean show = (etUpdateUrl.getVisibility() != View.VISIBLE);
+            etUpdateUrl.setVisibility(show ? View.VISIBLE : View.GONE);
+        }), rowBtnLp(0.65f, 40, 4, 0));
         c2.addView(uRow);
+        c2.addView(etUpdateUrl);
 
-        btnInstallApk = GlassUi.warnBtn(this, "Cài APK", GlassIcons.Kind.DOWNLOAD, () -> {
+        btnInstallApk = GlassUi.primaryBtn(this, "Cài APK", GlassIcons.Kind.DOWNLOAD, () -> {
             if (pendingApkUrl == null || pendingApkUrl.isEmpty()) return;
             btnInstallApk.setEnabled(false);
             tvUpdateStatus.setText("Đang lưu phiên AI & tải APK...");
@@ -925,31 +1026,33 @@ public class MainActivity extends Activity implements BleManager.Listener {
             });
         });
         btnInstallApk.setVisibility(View.GONE);
-        c2.addView(btnInstallApk, matchWrapLp(8, 0));
-
-        tvUpdateStatus = GlassUi.text(this, "Nguồn OTA: GitHub Pages 24/7", 11f, GlassUi.C_MUTED, false);
-        tvUpdateStatus.setPadding(0, dp(6), 0, 0);
-        c2.addView(tvUpdateStatus);
+        c2.addView(btnInstallApk, matchWrapLp(10, 0));
         col.addView(c2);
 
-        // Card 4: Cứu hộ & MCP
-        LinearLayout c3 = GlassUi.card(this, "Cứu hộ & MCP");
-        btnToggleBridge = GlassUi.primaryBtn(this, "Bật MCP", GlassIcons.Kind.CHIP, this::toggleRemoteBridge);
-        c3.addView(btnToggleBridge, matchWrapLp(2, 0));
-        tvBridgeStatus = GlassUi.text(this, "MCP đang tắt", 11f, GlassUi.C_MUTED, false);
-        tvBridgeStatus.setPadding(0, dp(5), 0, dp(6));
+        // Card 4: Thiết bị & Cứu hộ
+        col.addView(GlassUi.sectionLabel(this, "Thiết bị & Cứu hộ"));
+        LinearLayout c3 = GlassUi.card(this, null);
+        tvBridgeStatus = GlassUi.text(this, "MCP đang tắt", 11.5f, GlassUi.C_MUTED, false);
         c3.addView(tvBridgeStatus);
 
-        LinearLayout fwRow = new LinearLayout(this);
-        fwRow.setOrientation(LinearLayout.HORIZONTAL);
-        fwRow.addView(GlassUi.dangerBtn(this, "Erase", GlassIcons.Kind.TRASH,
-            () -> runUsbAction("Đang xoá sạch Flash...", cb -> usbHelper.eraseDeviceFull(cb))), weightLp(1f, 40));
-        fwRow.addView(GlassUi.successBtn(this, "Nạp FW", GlassIcons.Kind.UPLOAD, () -> {
+        LinearLayout fwRow1 = new LinearLayout(this);
+        fwRow1.setOrientation(LinearLayout.HORIZONTAL);
+        fwRow1.setPadding(0, dp(10), 0, 0);
+        fwRow1.addView(GlassUi.secondaryBtn(this, "Sửa S3", GlassIcons.Kind.WRENCH, this::showFixDialog), rowBtnLp(1f, 40, 0, 4));
+        fwRow1.addView(GlassUi.primaryBtn(this, "Nạp FW", GlassIcons.Kind.UPLOAD, () -> {
             String u = currentOtaUrl();
             runUsbAction("Đang tải & nạp FW...", cb -> RemoteDebugBridge.downloadAndFlashFirmware(MainActivity.this, u, usbHelper, cb));
-        }), weightLp(1f, 40));
-        fwRow.addView(GlassUi.warnBtn(this, "Sửa S3", GlassIcons.Kind.WRENCH, this::showFixDialog), weightLp(1f, 40));
-        c3.addView(fwRow);
+        }), rowBtnLp(1f, 40, 4, 0));
+        c3.addView(fwRow1);
+
+        LinearLayout fwRow2 = new LinearLayout(this);
+        fwRow2.setOrientation(LinearLayout.HORIZONTAL);
+        fwRow2.setPadding(0, dp(8), 0, 0);
+        btnToggleBridge = GlassUi.secondaryBtn(this, "Bật MCP", GlassIcons.Kind.CHIP, this::toggleRemoteBridge);
+        fwRow2.addView(btnToggleBridge, rowBtnLp(1f, 40, 0, 4));
+        fwRow2.addView(GlassUi.dangerBtn(this, "Erase Flash", GlassIcons.Kind.TRASH,
+            () -> runUsbAction("Đang xoá sạch Flash...", cb -> usbHelper.eraseDeviceFull(cb))), rowBtnLp(1f, 40, 4, 0));
+        c3.addView(fwRow2);
         col.addView(c3);
 
         sv.addView(col);
@@ -975,10 +1078,10 @@ public class MainActivity extends Activity implements BleManager.Listener {
             @Override
             public View getDropDownView(int position, View convertView, ViewGroup parent) {
                 View v = super.getDropDownView(position, convertView, parent);
-                v.setBackgroundColor(0xFF0F172A);
+                v.setBackgroundColor(GlassUi.C_GLASS_CARD);
                 if (v instanceof TextView) {
                     ((TextView) v).setTextColor(GlassUi.C_TEXT);
-                    ((TextView) v).setPadding(dp(12), dp(10), dp(12), dp(10));
+                    ((TextView) v).setPadding(dp(14), dp(11), dp(14), dp(11));
                 }
                 return v;
             }
@@ -1126,40 +1229,40 @@ public class MainActivity extends Activity implements BleManager.Listener {
             return;
         }
 
-        for (String[] entry : lastS3Docs) {
+        for (int idx = 0; idx < lastS3Docs.size(); idx++) {
+            String[] entry = lastS3Docs.get(idx);
             final String name = entry[0];
             long sz = 0;
             try { sz = Long.parseLong(entry[1]); } catch (Exception ignored) {}
             String szLabel = String.format(Locale.ROOT, "%.1f KB", sz / 1024.0);
 
+            if (idx > 0) {
+                s3FileListBox.addView(GlassUi.divider(this));
+            }
+
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setBackground(GlassUi.glassRect(this, GlassUi.C_GLASS_SUB, 12, GlassUi.C_BORDER, 1));
-            item.setPadding(dp(10), dp(8), dp(8), dp(8));
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            ilp.bottomMargin = dp(6);
-            item.setLayoutParams(ilp);
+            item.setPadding(0, dp(3), 0, dp(3));
 
             LinearLayout info = new LinearLayout(this);
             info.setOrientation(LinearLayout.VERTICAL);
             info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView tvName = GlassUi.text(this, name, 12f, GlassUi.C_TEXT, true);
+            TextView tvName = GlassUi.text(this, name, 12.8f, GlassUi.C_TEXT, true);
             tvName.setSingleLine(true);
+            tvName.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             info.addView(tvName);
-            info.addView(GlassUi.text(this, szLabel, 10.5f, GlassUi.C_MUTED, false));
+            info.addView(GlassUi.text(this, szLabel, 11f, GlassUi.C_MUTED, false));
             item.addView(info);
 
-            Button bOpen = GlassUi.button(this, "Mở", 0x1EFFFFFF, GlassUi.C_TEXT, 0x33FFFFFF,
-                GlassIcons.Kind.OPEN, true, () -> openDocOnS3(name));
+            Button bOpen = GlassUi.ghostBtn(this, "Mở", GlassIcons.Kind.OPEN, true, () -> openDocOnS3(name));
             LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            olp.rightMargin = dp(5);
+            olp.leftMargin = dp(8);
+            olp.rightMargin = dp(6);
             item.addView(bOpen, olp);
 
-            Button bDel = GlassUi.button(this, "Xoá", 0x14FFFFFF, GlassUi.C_DANGER, 0x36D97777,
-                GlassIcons.Kind.TRASH, true, () -> confirmDeleteOneDoc(name));
+            Button bDel = GlassUi.compactDangerBtn(this, "Xoá", GlassIcons.Kind.TRASH, () -> confirmDeleteOneDoc(name));
             item.addView(bDel);
 
             s3FileListBox.addView(item);
@@ -1183,7 +1286,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     private void confirmDeleteOneDoc(String name) {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle("Xoá tệp?")
             .setMessage(name)
             .setPositiveButton("Xoá", (d, w) -> deleteDocOnS3(name))
@@ -1215,7 +1318,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
             toast("Bộ nhớ đang trống");
             return;
         }
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle("Xoá hết " + count + " tệp?")
             .setMessage("Xoá toàn bộ tệp trong Flash StickS3.")
             .setPositiveButton("Xoá hết", (d, w) -> {
@@ -1270,7 +1373,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
             "BLE: Sửa nhanh",
             "BLE: Khôi phục sạch"
         };
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle("Cứu hộ S3")
             .setItems(options, (d, which) -> {
                 if (which == 0) {
@@ -1315,7 +1418,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 if (log != null && !log.trim().isEmpty()) {
                     body += "\n\n" + log;
                 }
-                new AlertDialog.Builder(MainActivity.this)
+                new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle(ok ? "Hoàn tất" : "Thông báo")
                     .setMessage(body)
                     .setPositiveButton("OK", null)
@@ -1358,7 +1461,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 }
                 etPasteTitle.setText("AI");
                 etPasteBody.setText(text);
-                pushToStickS3("AI", text, swSaveWeb.isChecked());
+                pushToStickS3("AI", text, saveWebToFlash);
             } catch (Exception e) {
                 tvWebInfo.setText("Lỗi đọc: " + e.getMessage());
             }
@@ -1455,7 +1558,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 }
                 etPasteTitle.setText(title);
                 etPasteBody.setText(clean);
-                pushToStickS3(title, clean, swSaveWeb.isChecked());
+                pushToStickS3(title, clean, saveWebToFlash);
             });
         }
 
@@ -1549,6 +1652,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     toast("Lỗi xuất: " + e.getMessage());
                 }
             }
+        } else if (req == REQ_WALLPAPER) {
+            Uri uri = data.getData();
+            if (uri != null) openWallpaperCropDialog(uri);
         } else if (req == REQ_IMPORT_SESSION) {
             Uri uri = data.getData();
             if (uri != null) {
@@ -1565,6 +1671,108 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 }
             }
         }
+    }
+
+    private void openWallpaperCropDialog(Uri uri) {
+        toast("Đang mở ảnh...");
+        new Thread(() -> {
+            try {
+                final Bitmap bmp = WallpaperCropView.decodeSampledFromUri(this, uri, 1600);
+                runOnUiThread(() -> {
+                    if (bmp == null) {
+                        toast("Không đọc được ảnh");
+                        return;
+                    }
+                    LinearLayout box = new LinearLayout(this);
+                    box.setOrientation(LinearLayout.VERTICAL);
+                    box.setPadding(dp(14), dp(10), dp(14), dp(8));
+
+                    WallpaperCropView cropView = new WallpaperCropView(this);
+                    cropView.setBitmap(bmp);
+                    cropView.setAspectRatio(240, 135);
+
+                    final TextView[] ratioPills = new TextView[2];
+                    LinearLayout ratioRow = new LinearLayout(this);
+                    ratioRow.setOrientation(LinearLayout.HORIZONTAL);
+                    ratioRow.setGravity(Gravity.CENTER);
+                    ratioRow.setPadding(0, 0, 0, dp(8));
+
+                    Runnable updatePills = () -> {
+                        boolean land = cropView.getTargetWidth() > cropView.getTargetHeight();
+                        ratioPills[0].setBackground(GlassUi.glassRect(this, land ? 0x2AFFFFFF : GlassUi.C_GLASS_SUB, 99, land ? 0x48FFFFFF : GlassUi.C_BORDER_SUB, 1));
+                        ratioPills[0].setTextColor(land ? GlassUi.C_TEXT : GlassUi.C_MUTED);
+                        ratioPills[1].setBackground(GlassUi.glassRect(this, !land ? 0x2AFFFFFF : GlassUi.C_GLASS_SUB, 99, !land ? 0x48FFFFFF : GlassUi.C_BORDER_SUB, 1));
+                        ratioPills[1].setTextColor(!land ? GlassUi.C_TEXT : GlassUi.C_MUTED);
+                    };
+
+                    ratioPills[0] = GlassUi.text(this, "Ngang 240×135 (16:9)", 11.2f, GlassUi.C_TEXT, true);
+                    ratioPills[0].setGravity(Gravity.CENTER);
+                    ratioPills[0].setPadding(dp(10), dp(6), dp(10), dp(6));
+                    ratioPills[0].setOnClickListener(v -> {
+                        cropView.setAspectRatio(240, 135);
+                        updatePills.run();
+                    });
+
+                    ratioPills[1] = GlassUi.text(this, "Dọc 135×240 (9:16)", 11.2f, GlassUi.C_MUTED, true);
+                    ratioPills[1].setGravity(Gravity.CENTER);
+                    ratioPills[1].setPadding(dp(10), dp(6), dp(10), dp(6));
+                    ratioPills[1].setOnClickListener(v -> {
+                        cropView.setAspectRatio(135, 240);
+                        updatePills.run();
+                    });
+                    updatePills.run();
+
+                    ratioRow.addView(ratioPills[0], rowBtnLp(1f, 32, 0, 4));
+                    ratioRow.addView(ratioPills[1], rowBtnLp(1f, 32, 4, 0));
+                    box.addView(ratioRow);
+
+                    LinearLayout.LayoutParams cvLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(270));
+                    box.addView(cropView, cvLp);
+
+                    LinearLayout zoomRow = new LinearLayout(this);
+                    zoomRow.setOrientation(LinearLayout.HORIZONTAL);
+                    zoomRow.setPadding(0, dp(8), 0, dp(4));
+                    zoomRow.addView(GlassUi.ghostBtn(this, "Thu nhỏ", null, true, () -> cropView.zoomBy(0.8f)), rowBtnLp(1f, 34, 0, 4));
+                    zoomRow.addView(GlassUi.ghostBtn(this, "Vừa khung", null, true, cropView::resetFit), rowBtnLp(1f, 34, 4, 4));
+                    zoomRow.addView(GlassUi.ghostBtn(this, "Phóng to", null, true, () -> cropView.zoomBy(1.25f)), rowBtnLp(1f, 34, 4, 0));
+                    box.addView(zoomRow);
+
+                    TextView hint = GlassUi.text(this, "Kéo để di chuyển • Chụm 2 ngón để phóng to", 11f, GlassUi.C_MUTED, false);
+                    hint.setGravity(Gravity.CENTER);
+                    hint.setPadding(0, dp(2), 0, 0);
+                    box.addView(hint);
+
+                    AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                        .setTitle("Cắt ảnh nền StickS3")
+                        .setView(box)
+                        .setNegativeButton("Huỷ", (d, w) -> bmp.recycle())
+                        .setPositiveButton("Đặt làm nền S3", (d, w) -> {
+                            byte[] jpg = cropView.exportCroppedJpeg();
+                            bmp.recycle();
+                            if (jpg == null || jpg.length == 0) {
+                                toast("Lỗi cắt ảnh");
+                                return;
+                            }
+                            if (ble != null && ble.isConnected()) {
+                                ble.sendWallpaper(jpg);
+                                toast("Đang gửi ảnh nền (" + (jpg.length / 1024) + " KB)...");
+                            } else if (usbHelper != null && usbHelper.hasConnectedStickS3()) {
+                                usbHelper.sendWallpaperOverUsb(jpg, new UsbStickS3.Callback() {
+                                    @Override public void onProgress(String msg) { toast(msg); }
+                                    @Override public void onDone(boolean ok, String summary, String log) { toast(summary); }
+                                });
+                            } else {
+                                toast("Chưa kết nối S3 (BLE hoặc USB-C)");
+                            }
+                        })
+                        .create();
+                    dlg.show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Lỗi mở ảnh: " + e.getMessage()));
+            }
+        }).start();
     }
 
     private void loadDocFromUri(Uri uri, boolean sendToAiAfter) {
@@ -1584,7 +1792,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                         (totalBytes > MAX_DOC_BYTES ? " • quá 395 KB" : "") + ")");
                     if (sendToAiAfter) {
                         sendDocTextToAi(fname, md);
-                    } else if (swAutoSendDoc != null && swAutoSendDoc.isChecked() && !md.isEmpty()) {
+                    } else if (autoSendDoc && !md.isEmpty()) {
                         pushToStickS3(fname, md, false);
                     }
                 });
@@ -1647,7 +1855,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     releaseWakeLock();
                     etPasteTitle.setText(title);
                     etPasteBody.setText(md);
-                    pushToStickS3(title, md, swSavePaste.isChecked());
+                    pushToStickS3(title, md, savePasteToFlash);
                     tvSearchStatus.setText("Đã gửi: " + title);
                 });
             } catch (Exception e) {
@@ -1741,12 +1949,16 @@ public class MainActivity extends Activity implements BleManager.Listener {
         RemoteDebugBridge.log("BLE: " + msg);
         tvStatus.setText(msg);
         tvStatus.setTextColor(connected ? GlassUi.C_OK : GlassUi.C_MUTED);
+        if (vStatusDot != null) {
+            vStatusDot.setBackground(GlassUi.statusDot(this, connected ? GlassUi.C_OK : GlassUi.C_SUBTLE));
+        }
         btnConn.setText(connected ? "Ngắt" : "Kết nối");
         btnConn.setBackground(GlassUi.btnBg(
             this,
-            connected ? 0x14FFFFFF : GlassUi.C_ACC,
-            connected ? GlassUi.C_BORDER : 0x33FFFFFF,
-            9));
+            connected ? GlassUi.C_SURFACE_BTN : GlassUi.C_ACC,
+            connected ? 0x24FFFFFF : 0x33FFFFFF,
+            99));
+        btnConn.setPadding(dp(13), dp(7), dp(13), dp(7));
         btnConn.setTextColor(connected ? GlassUi.C_TEXT : GlassUi.C_DARK_TXT);
         Drawable ic = GlassIcons.get(this, GlassIcons.Kind.CONNECT, connected ? GlassUi.C_TEXT : GlassUi.C_DARK_TXT, 14);
         btnConn.setCompoundDrawables(ic, null, null, null);
@@ -1757,8 +1969,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
     public void onBattery(int pct, boolean charging) {
         lastBatPct = pct;
         lastBatCharging = charging;
-        tvStatus.setText("Đã nối • Pin " + pct + "%" + (charging ? " (sạc)" : ""));
+        tvStatus.setText("Pin " + pct + "%" + (charging ? " • đang sạc" : ""));
         tvStatus.setTextColor(GlassUi.C_OK);
+        if (vStatusDot != null) vStatusDot.setBackground(GlassUi.statusDot(this, GlassUi.C_OK));
     }
 
     @Override
@@ -1873,7 +2086,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     tvVoiceStatus.setText(text);
                     if (voiceRoute == 1) {
                         releaseWakeLock();
-                        pushToStickS3("Ghi_am", text, swSavePaste.isChecked());
+                        pushToStickS3("Ghi_am", text, savePasteToFlash);
                     } else if (voiceRoute == 2) {
                         searchWikiAndSend(text);
                     } else {
@@ -1894,7 +2107,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                                 tvVoiceStatus.setText(text);
                                 if (voiceRoute == 1) {
                                     releaseWakeLock();
-                                    pushToStickS3("Ghi_am", text, swSavePaste.isChecked());
+                                    pushToStickS3("Ghi_am", text, savePasteToFlash);
                                 } else if (voiceRoute == 2) {
                                     searchWikiAndSend(text);
                                 } else {
@@ -1956,6 +2169,13 @@ public class MainActivity extends Activity implements BleManager.Listener {
     // =========================================================================
     private int dp(float v) {
         return GlassUi.dp(this, v);
+    }
+
+    private LinearLayout.LayoutParams rowBtnLp(float w, int hDp, int leftDp, int rightDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(hDp), w);
+        lp.leftMargin = dp(leftDp);
+        lp.rightMargin = dp(rightDp);
+        return lp;
     }
 
     private LinearLayout.LayoutParams weightLp(float w, int hDp) {

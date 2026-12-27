@@ -25,6 +25,7 @@ enum AppScreen : uint8_t {
   SCR_DOCS,
   SCR_LINK_INFO,
   SCR_CHARGE_AOD,
+  SCR_IDLE,
 };
 
 static AppSettings g_cfg;
@@ -33,6 +34,9 @@ static bool g_isTempView = false; // True when showing phone-pushed content in R
 static volatile bool g_remoteRecPending = false;
 
 static M5Canvas g_canvas(&M5.Display);
+static M5Canvas g_wpCache(&M5.Display);
+static bool g_wpReady = false;
+static uint32_t g_petHappyUntilMs = 0;
 static DocumentLayout g_doc;
 static String g_currentRaw;
 static std::vector<DocInfo> g_docList;
@@ -221,6 +225,26 @@ static void clearAiStatus() {
   }
 }
 
+static void reloadWallpaperCache() {
+  g_wpCache.deleteSprite();
+  g_wpReady = false;
+  std::vector<uint8_t> jpg;
+  if (!Storage::loadWallpaper(jpg) || jpg.empty()) return;
+
+  int w = M5.Display.width();
+  int h = M5.Display.height();
+  g_wpCache.setColorDepth(16);
+  g_wpCache.setPsram(true);
+  if (!g_wpCache.createSprite(w, h)) return;
+  g_wpCache.fillSprite(0x080D16);
+  bool ok = g_wpCache.drawJpg(jpg.data(), jpg.size(), 0, 0, w, h, 0, 0, 0.0f, 0.0f, middle_center);
+  if (ok) {
+    g_wpReady = true;
+  } else {
+    g_wpCache.deleteSprite();
+  }
+}
+
 static void recreateCanvas() {
   M5.Display.setRotation(g_cfg.rotation);
   int w = M5.Display.width();
@@ -232,6 +256,7 @@ static void recreateCanvas() {
     g_canvas.setPsram(true);
     g_canvas.createSprite(w, h);
   }
+  reloadWallpaperCache();
 }
 
 static void relayoutCurrentDoc(bool keepProgress) {
@@ -292,13 +317,146 @@ static void showTempContent(const String& title, const String& markdown, bool sa
 static void showEmptyState() {
   g_cfg.lastDoc = "";
   g_isTempView = true;
-  g_currentRaw = "# Chưa có tài liệu\n\nGửi tệp từ App hoặc nhấn 2x nút A để hỏi AI.";
+  g_currentRaw = "";
   g_scrollY = g_targetScrollY = 0;
   g_scrollX = 0;
   g_panMode = false;
-  relayoutCurrentDoc(false);
-  g_screen = SCR_READER;
+  g_screen = SCR_IDLE;
   g_dirty = true;
+}
+
+static void renderChibiPet(int cx, int cy, bool happy, bool sleepy, bool connected, uint8_t phase) {
+  // Subtle breathing bob or excited hop when tapped/happy
+  int bobY = happy ? ((phase & 1) ? -5 : -1) : ((phase % 6 < 3) ? 0 : -2);
+  int py = cy + bobY;
+
+  // Floor contact shadow (shrinks slightly when hopping)
+  int shW = happy ? 18 : 22;
+  g_canvas.fillEllipse(cx, cy + 20, shW, 4, 0x0A101C);
+
+  // Wagging tail on the right
+  int wag = ((phase % 4) < 2) ? 0 : 4;
+  int tx = cx + 19;
+  int ty = py + 12;
+  g_canvas.drawLine(tx, ty, tx + 9, ty - 6 + wag, 0xCBD5E1);
+  g_canvas.drawLine(tx, ty + 1, tx + 9, ty - 5 + wag, 0xCBD5E1);
+  g_canvas.fillCircle(tx + 9, ty - 5 + wag, 2, 0xF1F5F9);
+
+  // Chibi ears (pointed kitty ears with soft pastel pink inner triangles)
+  g_canvas.fillTriangle(cx - 17, py - 8, cx - 15, py - 24, cx - 5, py - 14, 0xF1F5F9);
+  g_canvas.fillTriangle(cx + 17, py - 8, cx + 15, py - 24, cx + 5, py - 14, 0xF1F5F9);
+  g_canvas.drawLine(cx - 17, py - 8, cx - 15, py - 24, 0x94A3B8);
+  g_canvas.drawLine(cx - 15, py - 24, cx - 5, py - 14, 0x94A3B8);
+  g_canvas.drawLine(cx + 17, py - 8, cx + 15, py - 24, 0x94A3B8);
+  g_canvas.drawLine(cx + 15, py - 24, cx + 5, py - 14, 0x94A3B8);
+  g_canvas.fillTriangle(cx - 14, py - 11, cx - 13, py - 20, cx - 8, py - 14, 0xF9A8D4);
+  g_canvas.fillTriangle(cx + 14, py - 11, cx + 13, py - 20, cx + 8, py - 14, 0xF9A8D4);
+
+  // Cute round mochi body & head
+  g_canvas.fillRoundRect(cx - 18, py + 4, 36, 16, 8, 0xE2E8F0);
+  g_canvas.drawRoundRect(cx - 18, py + 4, 36, 16, 8, 0x94A3B8);
+  g_canvas.fillRoundRect(cx - 21, py - 16, 42, 29, 13, 0xF8FAFC);
+  g_canvas.drawRoundRect(cx - 21, py - 16, 42, 29, 13, 0x94A3B8);
+
+  // Tiny paws
+  g_canvas.fillRoundRect(cx - 11, py + 15, 7, 5, 2, 0xF8FAFC);
+  g_canvas.fillRoundRect(cx + 4, py + 15, 7, 5, 2, 0xF8FAFC);
+
+  // Rosy blush cheeks
+  g_canvas.fillEllipse(cx - 13, py + 3, 4, 2, 0xFDA4AF);
+  g_canvas.fillEllipse(cx + 13, py + 3, 4, 2, 0xFDA4AF);
+
+  // Expressive eyes
+  bool blink = (phase % 11 == 0);
+  bool smileEyes = happy || (connected && (phase % 16 < 3));
+  if (smileEyes) {
+    // Cheerful ^ ^ eyes
+    g_canvas.drawLine(cx - 12, py - 2, cx - 8, py - 6, 0x0F172A);
+    g_canvas.drawLine(cx - 8, py - 6, cx - 4, py - 2, 0x0F172A);
+    g_canvas.drawLine(cx + 4, py - 2, cx + 8, py - 6, 0x0F172A);
+    g_canvas.drawLine(cx + 8, py - 6, cx + 12, py - 2, 0x0F172A);
+  } else if (blink || sleepy) {
+    // Calm closed / sleepy eyelids
+    g_canvas.fillRect(cx - 12, py - 3, 8, 2, 0x0F172A);
+    g_canvas.fillRect(cx + 4, py - 3, 8, 2, 0x0F172A);
+  } else {
+    // Glossy obsidian eyes with specular white glint
+    g_canvas.fillRoundRect(cx - 11, py - 7, 6, 7, 3, 0x0F172A);
+    g_canvas.fillRoundRect(cx + 5, py - 7, 6, 7, 3, 0x0F172A);
+    g_canvas.fillCircle(cx - 9, py - 5, 1, 0xFFFFFF);
+    g_canvas.fillCircle(cx + 7, py - 5, 1, 0xFFFFFF);
+  }
+
+  // Tiny "w" cat mouth
+  g_canvas.drawLine(cx - 3, py + 3, cx - 1, py + 5, 0x475569);
+  g_canvas.drawLine(cx - 1, py + 5, cx, py + 3, 0x475569);
+  g_canvas.drawLine(cx, py + 3, cx + 1, py + 5, 0x475569);
+  g_canvas.drawLine(cx + 1, py + 5, cx + 3, py + 3, 0x475569);
+
+  // Floating sparkle / heart when happy
+  if (happy) {
+    int hy = py - 28 - (phase % 3);
+    g_canvas.fillCircle(cx + 18, hy, 2, 0xF472B6);
+    g_canvas.fillCircle(cx + 22, hy, 2, 0xF472B6);
+    g_canvas.fillTriangle(cx + 16, hy + 1, cx + 24, hy + 1, cx + 20, hy + 6, 0xF472B6);
+  } else if (sleepy) {
+    int zy = py - 24 - (phase % 4) * 2;
+    FontMgr::drawUtf8Px(g_canvas, "z", cx + 16, zy, 0x94A3B8, 10);
+    FontMgr::drawUtf8Px(g_canvas, "Z", cx + 22, zy - 6, 0xCBD5E1, 10);
+  }
+}
+
+static void renderIdleScreen() {
+  const auto& th = getThemeColors((ThemeId)g_cfg.theme);
+  int w = M5.Display.width();
+  int h = M5.Display.height();
+  bool portrait = (h > w);
+
+  if (g_wpReady) {
+    g_wpCache.pushSprite(&g_canvas, 0, 0);
+  } else {
+    g_canvas.fillSprite(th.bg);
+    // Subtle calm twinkling stars in background
+    static const int16_t sx[] = { 18, 46, 82, 118, 156, 198, 224, 34, 208, 66 };
+    static const int16_t sy[] = { 32, 48, 26, 38, 28, 44, 36, 78, 72, 66 };
+    for (int i = 0; i < 10; i++) {
+      int px = sx[i] % w;
+      int py = (sy[i] % (h - 46)) + 20;
+      uint32_t col = ((g_animPhase + i) % 7 == 0) ? 0xE2E8F0 : 0x334155;
+      g_canvas.drawPixel(px, py, col);
+      if ((g_animPhase + i) % 11 == 0) {
+        g_canvas.drawFastHLine(px - 1, py, 3, 0x94A3B8);
+      }
+    }
+    int floorY = portrait ? (h / 2 + 24) : (h / 2 + 22);
+    g_canvas.drawFastHLine(16, floorY, w - 32, th.rule);
+  }
+
+  bool happy = (millis() < g_petHappyUntilMs);
+  bool sleepy = (!g_charging && g_batPct <= 15);
+  bool connected = WebPortal::isRunning() || BleLink::isConnected();
+
+  if (g_cfg.showPet || !g_wpReady) {
+    int petX = g_wpReady ? (w - (portrait ? 44 : 46)) : (w / 2);
+    int petY = g_wpReady ? (h - 32) : (portrait ? (h / 2 + 4) : (h / 2 + 2));
+    renderChibiPet(petX, petY, happy, sleepy, connected, g_animPhase);
+  }
+
+  if (!g_wpReady) {
+    const char* hint = "2x A: Hỏi AI  •  B: Menu";
+    int hw = FontMgr::measureUtf8Px(hint, 10);
+    FontMgr::drawUtf8Px(g_canvas, hint, (w - hw) / 2, h - 10, th.statusFg, 10);
+  }
+
+  if (g_cfg.showStatusBar || g_aiStatus.length() > 0 || g_toast.length() > 0) {
+    const char* title = g_wpReady ? "" : "StickS3";
+    DocLayout::renderStatusBar(g_canvas, w, h, th, title,
+                               g_batPct, false, connected,
+                               g_batPct, g_charging, false,
+                               g_toast.length() ? g_toast.c_str() : nullptr,
+                               g_aiStatus.length() ? g_aiStatus.c_str() : nullptr,
+                               g_animPhase);
+  }
 }
 
 static void openDocument(const String& name, int32_t initialScrollY = 0) {
@@ -381,32 +539,34 @@ static void startRecordToPhone(bool fromRemote = false) {
 // =========================================================================
 // Menu definitions (reordered & concise, zero emojis)
 // =========================================================================
-static constexpr int MENU_ITEM_COUNT = 12;
+static constexpr int MENU_ITEM_COUNT = 14;
 
 static String getMenuLabel(int idx) {
   LinkMode lm = WebPortal::getMode();
   switch (idx) {
     case 0: return "Thu âm AI";
     case 1: return "Tài liệu";
-    case 2: return g_isTempView ? "Lưu trang" : "Đã lưu";
-    case 3: return String("Cỡ chữ: ") + FontMgr::getPresetLabel((FontSizePreset)g_cfg.fontPreset);
-    case 4: return String("Giao diện: ") + getThemeColors((ThemeId)g_cfg.theme).name;
-    case 5: {
+    case 2: return "Màn hình chờ";
+    case 3: return String("Chibi Pet: ") + (g_cfg.showPet ? "Bật" : "Tắt");
+    case 4: return g_isTempView ? "Lưu trang" : "Đã lưu";
+    case 5: return String("Cỡ chữ: ") + FontMgr::getPresetLabel((FontSizePreset)g_cfg.fontPreset);
+    case 6: return String("Giao diện: ") + getThemeColors((ThemeId)g_cfg.theme).name;
+    case 7: {
       char briBuf[20];
       snprintf(briBuf, sizeof(briBuf), "Độ sáng: %u%%", (unsigned)getBrightnessPercent(g_cfg.brightnessIdx));
       return String(briBuf);
     }
-    case 6: {
+    case 8: {
       const char* rotStr = (g_cfg.rotation == 0) ? "Dọc" : (g_cfg.rotation == 3 ? "Ngang 180" : "Ngang");
       return String("Xoay: ") + rotStr;
     }
-    case 7: return String("Thanh trên: ") + (g_cfg.showStatusBar ? "Bật" : "Tắt");
-    case 8: return String("Cuộn ngang: ") + (g_panMode ? "Bật" : (g_doc.hasWideMath ? "Tắt" : "Vừa"));
-    case 9:
+    case 9: return String("Thanh trên: ") + (g_cfg.showStatusBar ? "Bật" : "Tắt");
+    case 10: return String("Cuộn ngang: ") + (g_panMode ? "Bật" : (g_doc.hasWideMath ? "Tắt" : "Vừa"));
+    case 11:
       if (!BleLink::isEnabled()) return "Bluetooth: Tắt";
       return BleLink::isConnected() ? "Bluetooth: Đã nối" : "Bluetooth: Chờ";
-    case 10: return String("Wi-Fi AP: ") + (lm == LINK_AP ? "Bật" : "Tắt");
-    case 11: return "Đóng";
+    case 12: return String("Wi-Fi AP: ") + (lm == LINK_AP ? "Bật" : "Tắt");
+    case 13: return "Đóng";
     default: return "";
   }
 }
@@ -426,7 +586,17 @@ static void activateMenuItem(int idx) {
       g_screen = SCR_DOCS;
       break;
 
-    case 2: // Lưu trang
+    case 2: // Màn hình chờ
+      g_screen = SCR_IDLE;
+      break;
+
+    case 3: // Chibi Pet
+      g_cfg.showPet = !g_cfg.showPet;
+      Storage::saveSettings(g_cfg);
+      showToast(g_cfg.showPet ? "Chibi Pet: Bật" : "Chibi Pet: Tắt");
+      break;
+
+    case 4: // Lưu trang
       if (g_isTempView && g_currentRaw.length() > 0) {
         String fname = Storage::nextSavedDocName();
         if (Storage::writeDoc(fname, g_currentRaw)) {
@@ -444,24 +614,24 @@ static void activateMenuItem(int idx) {
       }
       break;
 
-    case 3: // Cỡ chữ
+    case 5: // Cỡ chữ
       g_cfg.fontPreset = (g_cfg.fontPreset + 1) % 3;
       relayoutCurrentDoc(true);
       Storage::saveSettings(g_cfg);
       break;
 
-    case 4: // Giao diện
+    case 6: // Giao diện
       g_cfg.theme = (g_cfg.theme + 1) % 4;
       Storage::saveSettings(g_cfg);
       break;
 
-    case 5: // Độ sáng (10%..100% step 10%)
+    case 7: // Độ sáng (10%..100% step 10%)
       g_cfg.brightnessIdx = (g_cfg.brightnessIdx + 1) % 10;
       M5.Display.setBrightness(getBrightnessValue(g_cfg.brightnessIdx));
       Storage::saveSettings(g_cfg);
       break;
 
-    case 6: // Xoay: 1 -> 0 -> 3 -> 1
+    case 8: // Xoay: 1 -> 0 -> 3 -> 1
       if (g_cfg.rotation == 1) g_cfg.rotation = 0;
       else if (g_cfg.rotation == 0) g_cfg.rotation = 3;
       else g_cfg.rotation = 1;
@@ -470,13 +640,13 @@ static void activateMenuItem(int idx) {
       Storage::saveSettings(g_cfg);
       break;
 
-    case 7: // Thanh trên
+    case 9: // Thanh trên
       g_cfg.showStatusBar = !g_cfg.showStatusBar;
       relayoutCurrentDoc(true);
       Storage::saveSettings(g_cfg);
       break;
 
-    case 8: // Cuộn ngang
+    case 10: // Cuộn ngang
       if (g_doc.hasWideMath) {
         g_panMode = !g_panMode;
         if (!g_panMode) g_scrollX = 0;
@@ -487,7 +657,7 @@ static void activateMenuItem(int idx) {
       }
       break;
 
-    case 9: // Bluetooth
+    case 11: // Bluetooth
       if (BleLink::isEnabled()) {
         BleLink::stop();
         showToast("Bluetooth: Tắt");
@@ -499,7 +669,7 @@ static void activateMenuItem(int idx) {
       g_screen = SCR_READER;
       break;
 
-    case 10: // Wi-Fi AP
+    case 12: // Wi-Fi AP
       if (WebPortal::getMode() == LINK_AP) {
         WebPortal::stop();
         showToast("Wi-Fi AP: Tắt");
@@ -513,8 +683,8 @@ static void activateMenuItem(int idx) {
       }
       break;
 
-    case 11: // Đóng
-      g_screen = SCR_READER;
+    case 13: // Đóng
+      g_screen = (g_currentRaw.length() > 0) ? SCR_READER : SCR_IDLE;
       break;
   }
   g_dirty = true;
@@ -773,6 +943,28 @@ static void handleDocListButtons() {
   }
 }
 
+static void handleIdleButtons(uint32_t now) {
+  if (M5.BtnB.wasClicked()) {
+    g_screen = SCR_MENU;
+    g_dirty = true;
+    return;
+  }
+  if (M5.BtnA.wasClicked()) {
+    if (g_aWaitDouble && (now - g_aLastClickMs <= DOUBLE_CLICK_MS)) {
+      g_aWaitDouble = false;
+      startRecordToPhone(false);
+    } else {
+      g_aWaitDouble = true;
+      g_aLastClickMs = now;
+    }
+  }
+  if (g_aWaitDouble && (now - g_aLastClickMs > DOUBLE_CLICK_MS)) {
+    g_aWaitDouble = false;
+    g_petHappyUntilMs = now + 2200;
+    g_dirty = true;
+  }
+}
+
 static void handleLinkInfoButtons() {
   if (M5.BtnA.wasClicked() || M5.BtnB.wasClicked()) {
     g_screen = SCR_READER;
@@ -916,9 +1108,43 @@ void init() {
     showToast("Đã xoá hết tệp", 1600);
     sendListCb();
   });
+  auto wpSaveCb = [](const uint8_t* data, size_t len) {
+    wakeScreen();
+    if (Storage::saveWallpaper(data, len)) {
+      reloadWallpaperCache();
+      g_screen = SCR_IDLE;
+      showToast("Đã đặt ảnh nền!", 2000);
+    } else {
+      showToast("Lỗi lưu ảnh nền!", 2000);
+    }
+  };
+  auto wpClearCb = []() {
+    wakeScreen();
+    Storage::deleteWallpaper();
+    reloadWallpaperCache();
+    showToast("Đã xoá ảnh nền!", 1600);
+    g_dirty = true;
+  };
+  auto petToggleCb = [](bool en) {
+    wakeScreen();
+    g_cfg.showPet = en;
+    Storage::saveSettings(g_cfg);
+    showToast(en ? "Chibi Pet: Bật" : "Chibi Pet: Tắt", 1400);
+    g_dirty = true;
+  };
+  BleLink::setWallpaperCallback(wpSaveCb);
+  BleLink::setClearWallpaperCallback(wpClearCb);
+  BleLink::setPetToggleCallback(petToggleCb);
+
   SerialProto::init(openCb, [](const String& title, const String& md) {
     showTempContent(title, md, false);
   }, performFix);
+  SerialProto::setWallpaperCallbacks([](const uint8_t*, size_t) {
+    wakeScreen();
+    reloadWallpaperCache();
+    g_screen = SCR_IDLE;
+    showToast("Đã đặt ảnh nền!", 2000);
+  }, wpClearCb, petToggleCb);
 
   // Start BLE ON by default so Android App auto-connects with zero menu diving!
   BleLink::start();
@@ -1026,6 +1252,7 @@ void tick() {
       case SCR_MENU:       handleMenuButtons();      break;
       case SCR_DOCS:       handleDocListButtons();   break;
       case SCR_LINK_INFO:  handleLinkInfoButtons();  break;
+      case SCR_IDLE:       handleIdleButtons(now);   break;
       case SCR_CHARGE_AOD: break;
     }
   }
@@ -1085,10 +1312,15 @@ void tick() {
     }
   }
 
-  // Mini top-bar animation ticker (0 FPS idle when nothing needs animation!)
-  if (!g_sleeping && g_screen == SCR_READER && g_cfg.showStatusBar &&
-      (g_charging || g_aiStatus.length() > 0 || g_batPct <= 10)) {
-    if (now - g_lastAnimMs >= 260) {
+  // Gentle animation ticker (300ms for Chibi Pet idle screen, 260ms for status bar; 0 FPS otherwise!)
+  if (!g_sleeping) {
+    if (g_screen == SCR_IDLE && (now - g_lastAnimMs >= 300)) {
+      g_lastAnimMs = now;
+      g_animPhase++;
+      g_dirty = true;
+    } else if (g_screen == SCR_READER && g_cfg.showStatusBar &&
+               (g_charging || g_aiStatus.length() > 0 || g_batPct <= 10) &&
+               (now - g_lastAnimMs >= 260)) {
       g_lastAnimMs = now;
       g_animPhase++;
       g_dirty = true;
@@ -1110,10 +1342,11 @@ void tick() {
                           g_aiStatus.length() ? g_aiStatus.c_str() : nullptr,
                           g_animPhase);
         break;
-      case SCR_MENU:       renderMenu();      break;
-      case SCR_DOCS:       renderDocList();   break;
-      case SCR_LINK_INFO:  renderLinkInfo();  break;
-      case SCR_CHARGE_AOD: renderChargeAod(); break;
+      case SCR_MENU:       renderMenu();       break;
+      case SCR_DOCS:       renderDocList();    break;
+      case SCR_LINK_INFO:  renderLinkInfo();   break;
+      case SCR_CHARGE_AOD: renderChargeAod();  break;
+      case SCR_IDLE:       renderIdleScreen(); break;
     }
     g_canvas.pushSprite(0, 0);
   }

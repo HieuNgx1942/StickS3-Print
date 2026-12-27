@@ -15,6 +15,7 @@ static const char* RX_UUID  = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"; // Phone -
 static const char* TX_UUID  = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"; // S3 -> Phone (NOTIFY)
 
 static constexpr uint32_t MAX_TEXT_BYTES = 400 * 1024;
+static constexpr uint32_t MAX_WP_BYTES   = 96 * 1024;
 static constexpr size_t   TX_CHUNK_BYTES = 360;
 
 static BLEServer*         g_server  = nullptr;
@@ -34,6 +35,9 @@ static DocNameCallback      g_openDocCb   = nullptr;
 static DocNameCallback      g_delDocCb    = nullptr;
 static ListDocsCallback     g_listDocsCb  = nullptr;
 static ListDocsCallback     g_clearDocsCb = nullptr;
+static WallpaperCallback    g_wpCb        = nullptr;
+static ListDocsCallback     g_clearWpCb   = nullptr;
+static PetToggleCallback    g_petCb       = nullptr;
 
 // Pending events consumed safely on main loop (never touch Display/LittleFS inside BLE callback!)
 static volatile bool g_rxDone         = false;
@@ -46,6 +50,9 @@ static volatile bool g_fixPending     = false;
 static volatile uint8_t g_fixMode     = 0;
 static volatile bool g_listDocsReq    = false;
 static volatile bool g_clearDocsReq   = false;
+static volatile bool g_clearWpReq     = false;
+static volatile bool g_petReq         = false;
+static volatile bool g_petVal         = true;
 
 // Thread-safe 8-slot ring queue for rapid OPEN/DEL BLE commands
 struct DocOp {
@@ -66,10 +73,11 @@ static size_t   g_streamChunkMax   = 180;
 static float    g_streamGain       = 2.0f;
 
 // RX Text Reassembly (PSRAM)
-static uint8_t* g_rxBuf     = nullptr;
-static uint32_t g_rxTotal   = 0;
-static uint32_t g_rxGot     = 0;
-static bool     g_rxSave    = false;
+static uint8_t* g_rxBuf        = nullptr;
+static uint32_t g_rxTotal      = 0;
+static uint32_t g_rxGot        = 0;
+static bool     g_rxSave       = false;
+static bool     g_rxIsWallpaper = false;
 static char     g_rxTitleBuf[65] = "App_Push";
 static portMUX_TYPE g_mux   = portMUX_INITIALIZER_UNLOCKED;
 
@@ -138,11 +146,13 @@ class RxCB : public BLECharacteristicCallbacks {
 
     uint8_t cmd = data[0];
     if (cmd == 0x01 && len >= 8) {
-      // [0x01, flags(bit0=save), totalLen(u32 LE), titleLen(u16 LE), titleUtf8...]
+      // [0x01, flags(bit0=save, bit1=wallpaperJpeg), totalLen(u32 LE), titleLen(u16 LE), titleUtf8...]
       bool saveFlag = (data[1] & 0x01) != 0;
+      bool isWp = (data[1] & 0x02) != 0;
       uint32_t totalLen = readLE32(data + 2);
       uint16_t titleLen = readLE16(data + 6);
-      if (totalLen == 0 || totalLen > MAX_TEXT_BYTES) return;
+      uint32_t maxAllowed = isWp ? MAX_WP_BYTES : MAX_TEXT_BYTES;
+      if (totalLen == 0 || totalLen > maxAllowed) return;
       if (8u + titleLen > len) titleLen = (uint16_t)(len - 8u);
 
       uint8_t* newBuf = (uint8_t*)ps_malloc(totalLen + 1);
@@ -154,6 +164,7 @@ class RxCB : public BLECharacteristicCallbacks {
       g_rxTotal = totalLen;
       g_rxGot = 0;
       g_rxSave = saveFlag;
+      g_rxIsWallpaper = isWp;
       g_rxDone = false;
       portEXIT_CRITICAL(&g_mux);
 
@@ -165,7 +176,7 @@ class RxCB : public BLECharacteristicCallbacks {
         portEXIT_CRITICAL(&g_mux);
       } else {
         portENTER_CRITICAL(&g_mux);
-        strcpy(g_rxTitleBuf, "App_Push");
+        strcpy(g_rxTitleBuf, isWp ? "wallpaper.jpg" : "App_Push");
         portEXIT_CRITICAL(&g_mux);
       }
     } else if (cmd == 0x02 && len > 1) {
@@ -198,6 +209,11 @@ class RxCB : public BLECharacteristicCallbacks {
       g_listDocsReq = true;
     } else if (cmd == 0x0A) {
       g_clearDocsReq = true;
+    } else if (cmd == 0x0B) {
+      g_clearWpReq = true;
+    } else if (cmd == 0x0C && len >= 2) {
+      g_petVal = (data[1] != 0);
+      g_petReq = true;
     } else if ((cmd == 0x08 || cmd == 0x09) && len > 1) {
       size_t n = std::min<size_t>(len - 1, 64);
       portENTER_CRITICAL(&g_mux);
@@ -266,6 +282,9 @@ void setOpenDocCallback(DocNameCallback cb)           { g_openDocCb = std::move(
 void setDeleteDocCallback(DocNameCallback cb)         { g_delDocCb = std::move(cb); }
 void setListDocsCallback(ListDocsCallback cb)         { g_listDocsCb = std::move(cb); }
 void setClearUserDocsCallback(ListDocsCallback cb)    { g_clearDocsCb = std::move(cb); }
+void setWallpaperCallback(WallpaperCallback cb)       { g_wpCb = std::move(cb); }
+void setClearWallpaperCallback(ListDocsCallback cb)   { g_clearWpCb = std::move(cb); }
+void setPetToggleCallback(PetToggleCallback cb)       { g_petCb = std::move(cb); }
 
 void notifyBattery(int batteryPct, bool isCharging) {
   if (!g_connected || !g_txChar) return;
@@ -406,6 +425,17 @@ void tick(int batteryPct, bool isCharging) {
     if (g_clearDocsCb) g_clearDocsCb();
   }
 
+  if (g_clearWpReq) {
+    g_clearWpReq = false;
+    if (g_clearWpCb) g_clearWpCb();
+  }
+
+  if (g_petReq) {
+    bool val = g_petVal;
+    g_petReq = false;
+    if (g_petCb) g_petCb(val);
+  }
+
   while (true) {
     DocOp item;
     bool hasItem = false;
@@ -425,23 +455,30 @@ void tick(int batteryPct, bool isCharging) {
     uint8_t* buf = nullptr;
     uint32_t total = 0;
     bool save = false;
+    bool isWp = false;
     char titleBuf[65];
     portENTER_CRITICAL(&g_mux);
     if (g_rxDone && g_rxBuf) {
       buf = g_rxBuf;
       total = g_rxTotal;
       save = g_rxSave;
+      isWp = g_rxIsWallpaper;
       memcpy(titleBuf, g_rxTitleBuf, sizeof(titleBuf));
       g_rxBuf = nullptr;
       g_rxTotal = 0;
       g_rxGot = 0;
+      g_rxIsWallpaper = false;
       g_rxDone = false;
     }
     portEXIT_CRITICAL(&g_mux);
 
-    if (buf && total > 0 && g_textCb) {
-      String md = FontMgr::normalizeVietnameseUtf8(String((const char*)buf, total));
-      g_textCb(String(titleBuf), md, save);
+    if (buf && total > 0) {
+      if (isWp) {
+        if (g_wpCb) g_wpCb(buf, total);
+      } else if (g_textCb) {
+        String md = FontMgr::normalizeVietnameseUtf8(String((const char*)buf, total));
+        g_textCb(String(titleBuf), md, save);
+      }
     }
     if (buf) free(buf);
   }

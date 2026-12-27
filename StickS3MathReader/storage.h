@@ -19,6 +19,11 @@ bool writeDoc(const String& name, const String& content);
 bool deleteDoc(const String& name);
 bool docExists(const String& name);
 
+bool hasWallpaper();
+bool saveWallpaper(const uint8_t* data, size_t len);
+bool loadWallpaper(std::vector<uint8_t>& out);
+bool deleteWallpaper();
+
 size_t totalBytes();
 size_t usedBytes();
 

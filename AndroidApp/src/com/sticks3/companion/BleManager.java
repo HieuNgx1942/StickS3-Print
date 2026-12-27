@@ -532,6 +532,62 @@ public class BleManager {
         enqueuePacket(new byte[]{0x0A}, false);
     }
 
+    public void clearWallpaperOnS3() {
+        if (!isConnected()) return;
+        enqueuePacket(new byte[]{0x0B}, false);
+    }
+
+    public void setPetEnabledOnS3(boolean enabled) {
+        if (!isConnected()) return;
+        enqueuePacket(new byte[]{0x0C, (byte) (enabled ? 1 : 0)}, false);
+    }
+
+    public void sendWallpaper(byte[] jpegBytes) {
+        if (!isConnected()) {
+            listener.onTextSent(false, "Chưa kết nối StickS3!");
+            return;
+        }
+        if (jpegBytes == null || jpegBytes.length == 0 || jpegBytes.length > 96 * 1024) {
+            listener.onTextSent(false, "Kích thước ảnh nền không hợp lệ!");
+            return;
+        }
+
+        // [0x01, flags=0x02(wallpaper), totalLen(u32 LE), titleLen=0(u16 LE)]
+        byte[] hdr = new byte[8];
+        hdr[0] = 0x01;
+        hdr[1] = 0x02;
+        putLE32(hdr, 2, jpegBytes.length);
+        putLE16(hdr, 6, 0);
+
+        int maxChunk = Math.max(19, mtuPayload - 1);
+        mainHandler.removeCallbacks(txWatchdog);
+        synchronized (txQueue) {
+            txQueue.clear();
+            txBusy = false;
+            inFlightPacket = null;
+            inFlightRetries = 0;
+
+            sendingText = true;
+            txTextTotalBytes = jpegBytes.length;
+            txTextSentBytes = 0;
+            txLastPct = -1;
+            txIsMultiChunk = (jpegBytes.length > maxChunk);
+
+            txQueue.add(hdr);
+            int off = 0;
+            while (off < jpegBytes.length) {
+                int n = Math.min(maxChunk, jpegBytes.length - off);
+                byte[] chunk = new byte[1 + n];
+                chunk[0] = 0x02;
+                System.arraycopy(jpegBytes, off, chunk, 1, n);
+                txQueue.add(chunk);
+                off += n;
+            }
+            mainHandler.post(() -> listener.onTextProgress(0, jpegBytes.length, 0));
+            flushNextLocked();
+        }
+    }
+
     public void requestStatus() {
         enqueuePacket(new byte[]{0x04}, false);
     }

@@ -567,6 +567,55 @@ public class UsbStickS3 {
         });
     }
 
+    public void sendWallpaperOverUsb(byte[] jpegBytes, Callback cb) {
+        withPermission(cb, (s, c) -> {
+            if (jpegBytes == null || jpegBytes.length == 0 || jpegBytes.length > 96000) {
+                postDone(c, false, "Dung lượng ảnh nền không hợp lệ", "");
+                return;
+            }
+            postProgress(c, "Đang gửi ảnh nền (" + (jpegBytes.length / 1024) + " KB)...");
+            drainQuietly(s, 60);
+            s.writeLine("WALLPAPER " + jpegBytes.length);
+            String ack = s.readUntil("READY", 2000);
+            if (!ack.contains("READY")) {
+                postDone(c, false, "StickS3 chưa sẵn sàng nhận ảnh nền: " + ack.trim(), ack);
+                return;
+            }
+            int off = 0;
+            while (off < jpegBytes.length) {
+                int n = Math.min(512, jpegBytes.length - off);
+                byte[] chunk = Arrays.copyOfRange(jpegBytes, off, off + n);
+                int written = s.conn.bulkTransfer(s.epOut, chunk, n, 2000);
+                if (written <= 0) {
+                    postDone(c, false, "Lỗi truyền USB tại byte " + off, "");
+                    return;
+                }
+                off += written;
+            }
+            String done = s.readText(1800).trim();
+            boolean ok = done.contains("OK WALLPAPER");
+            postDone(c, ok, ok ? "Đã đặt ảnh nền qua USB-C!" : ("Phản hồi USB: " + done), done);
+        });
+    }
+
+    public void clearWallpaperOverUsb(Callback cb) {
+        withPermission(cb, (s, c) -> {
+            drainQuietly(s, 60);
+            s.writeLine("CLEAR_WP");
+            String done = s.readText(1000).trim();
+            postDone(c, done.contains("OK CLEAR_WP"), "Đã xoá ảnh nền qua USB-C", done);
+        });
+    }
+
+    public void setPetEnabledOverUsb(boolean enabled, Callback cb) {
+        withPermission(cb, (s, c) -> {
+            drainQuietly(s, 60);
+            s.writeLine("PET " + (enabled ? "1" : "0"));
+            String done = s.readText(800).trim();
+            postDone(c, done.contains("OK PET"), enabled ? "Đã bật Chibi Pet" : "Đã tắt Chibi Pet", done);
+        });
+    }
+
     // =========================================================================
     // ESP32-S3 ROM Bootloader SLIP Protocol
     // =========================================================================
