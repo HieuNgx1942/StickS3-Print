@@ -43,42 +43,60 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Process-wide runtime shared by StickS3BackgroundService and MainActivity.
- * Keeps BLE auto-connect, Voice/Offline-STT pipeline, Wiki search, and AI WebView
+ * Keeps BLE auto-connect, Voice/Offline-STT pipeline, Wiki search, and AI
+ * WebView
  * alive even when the screen is off or MainActivity is closed.
  */
 public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener {
     public static final String PREFS = "sticks3_prefs";
-    public static final String KEY_BG_ENABLED        = "bg_enabled";
+    public static final String KEY_BG_ENABLED = "bg_enabled";
     public static final String KEY_WHITELIST_ENABLED = "whitelist_enabled";
-    public static final String KEY_SHIZUKU_MODE      = "shizuku_mode";
-    public static final String KEY_AUTO_MODE         = "auto_mode";
-    public static final String KEY_AUTO_PUSH_WEB     = "auto_push_web";
-    public static final String KEY_SAVE_WEB_FLASH    = "save_web_flash";
-    public static final String KEY_SAVE_PASTE_FLASH  = "save_paste_flash";
-    public static final String KEY_VOICE_ROUTE       = "voice_route";
-    public static final String KEY_KEEP_SCREEN       = "keep_screen";
-    public static final String KEY_AI_SITE           = "ai_site";
+    public static final String KEY_SHIZUKU_MODE = "shizuku_mode";
+    public static final String KEY_AUTO_MODE = "auto_mode";
+    public static final String KEY_AUTO_PUSH_WEB = "auto_push_web";
+    public static final String KEY_SAVE_WEB_FLASH = "save_web_flash";
+    public static final String KEY_SAVE_PASTE_FLASH = "save_paste_flash";
+    public static final String KEY_VOICE_ROUTE = "voice_route";
+    public static final String KEY_KEEP_SCREEN = "keep_screen";
+    public static final String KEY_AI_SITE = "ai_site";
 
     public static final int MAX_DOC_BYTES = 395000;
     private static final long AI_WATCHDOG_MS = 28000L;
 
     public interface UiBridge {
         void onBleState(String msg, boolean connected);
+
         void onBattery(int pct, boolean charging);
+
         void onTopAiStatus(String msg);
+
         void onRestoreTopConnStatus();
+
         void onWebInfo(String msg);
+
         void onVoiceStatus(String msg);
+
         void onVoiceAudioReady(File wavFile, short[] pcm, int sampleRate, int durationMs);
+
         void onSearchStatus(String msg);
+
         void onPasteContent(String title, String body);
+
         void onQueryText(String query);
+
         void onTextProgress(int sentBytes, int totalBytes, int pct);
+
         void onTextSent(boolean ok, String info, boolean refreshDocs);
+
         void onDocListReceived(long usedBytes, long totalBytes, List<String[]> docs);
+
         void onSessionInfoUpdated(String summary);
+
         void onToast(String msg);
+
         void onWhitelistOrShizukuChanged();
+        UsbStickS3 getUsbFallback();
+
         boolean onOpenWebFileChooser(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params);
     }
 
@@ -123,6 +141,10 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     private boolean pendingSaveDocRefresh = false;
     private volatile boolean aiWaitingReply = false;
     private volatile boolean shizukuAutoApplied = false;
+    private volatile boolean webPageLoaded = false;
+    private Runnable pendingWebAction = null;
+    private long pendingWebActionAt = 0L;
+    private Runnable pendingWebFallbackTask = null;
     private boolean sttWarmedUp = false;
 
     // Cached state so MainActivity displays latest info immediately when reopened
@@ -168,7 +190,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             wakeLock = null;
         }
 
-        // Restore raw WebView cookie DB BEFORE creating any WebView or touching CookieManager
+        // Restore raw WebView cookie DB BEFORE creating any WebView or touching
+        // CookieManager
         AiSessionCache.restoreDbIfMissingBeforeWebView(appCtx);
 
         this.ble = new BleManager(appCtx, this);
@@ -178,52 +201,118 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     // =========================================================================
     // Preferences Getters / Setters
     // =========================================================================
-    public SharedPreferences getPrefs() { return prefs; }
-    public HotUpdater getHotUpdater() { return hotUpdater; }
-    public JSONObject getHotConfig() { return hotConfig; }
-    public void reloadHotConfig() { hotConfig = hotUpdater.loadConfig(); }
-    public BleManager getBle() { return ble; }
+    public SharedPreferences getPrefs() {
+        return prefs;
+    }
 
-    public boolean isBackgroundEnabled() { return prefs.getBoolean(KEY_BG_ENABLED, true); }
-    public void setBackgroundEnabled(boolean v) { prefs.edit().putBoolean(KEY_BG_ENABLED, v).apply(); }
+    public HotUpdater getHotUpdater() {
+        return hotUpdater;
+    }
 
-    public boolean isWhitelistEnabled() { return prefs.getBoolean(KEY_WHITELIST_ENABLED, false); }
-    public void setWhitelistEnabled(boolean v) { prefs.edit().putBoolean(KEY_WHITELIST_ENABLED, v).apply(); }
+    public JSONObject getHotConfig() {
+        return hotConfig;
+    }
 
-    public boolean isShizukuModeEnabled() { return prefs.getBoolean(KEY_SHIZUKU_MODE, false); }
-    public void setShizukuModeEnabled(boolean v) { prefs.edit().putBoolean(KEY_SHIZUKU_MODE, v).apply(); }
+    public void reloadHotConfig() {
+        hotConfig = hotUpdater.loadConfig();
+    }
 
-    public boolean isAutoModeEnabled() { return prefs.getBoolean(KEY_AUTO_MODE, true); }
-    public void setAutoModeEnabled(boolean v) { prefs.edit().putBoolean(KEY_AUTO_MODE, v).apply(); }
+    public BleManager getBle() {
+        return ble;
+    }
 
-    public boolean isAutoPushWeb() { return prefs.getBoolean(KEY_AUTO_PUSH_WEB, true); }
+    public boolean isBackgroundEnabled() {
+        return prefs.getBoolean(KEY_BG_ENABLED, true);
+    }
+
+    public void setBackgroundEnabled(boolean v) {
+        prefs.edit().putBoolean(KEY_BG_ENABLED, v).apply();
+    }
+
+    public boolean isWhitelistEnabled() {
+        return prefs.getBoolean(KEY_WHITELIST_ENABLED, false);
+    }
+
+    public void setWhitelistEnabled(boolean v) {
+        prefs.edit().putBoolean(KEY_WHITELIST_ENABLED, v).apply();
+        if (!v) shizukuAutoApplied = false;
+    }
+
+    public boolean isShizukuModeEnabled() {
+        return prefs.getBoolean(KEY_SHIZUKU_MODE, false);
+    }
+
+    public void setShizukuModeEnabled(boolean v) {
+        prefs.edit().putBoolean(KEY_SHIZUKU_MODE, v).apply();
+        if (!v) shizukuAutoApplied = false;
+    }
+
+    public boolean isAutoModeEnabled() {
+        return prefs.getBoolean(KEY_AUTO_MODE, true);
+    }
+
+    public void setAutoModeEnabled(boolean v) {
+        prefs.edit().putBoolean(KEY_AUTO_MODE, v).apply();
+    }
+
+    public boolean isAutoPushWeb() {
+        return prefs.getBoolean(KEY_AUTO_PUSH_WEB, true);
+    }
+
     public void setAutoPushWeb(boolean v) {
         prefs.edit().putBoolean(KEY_AUTO_PUSH_WEB, v).apply();
         if (webView != null) {
             webView.evaluateJavascript(
-                "if(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + v + ");",
-                null);
+                    "if(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + v + ");",
+                    null);
         }
     }
 
-    public boolean isSaveWebToFlash() { return prefs.getBoolean(KEY_SAVE_WEB_FLASH, false); }
-    public void setSaveWebToFlash(boolean v) { prefs.edit().putBoolean(KEY_SAVE_WEB_FLASH, v).apply(); }
+    public boolean isSaveWebToFlash() {
+        return prefs.getBoolean(KEY_SAVE_WEB_FLASH, false);
+    }
 
-    public boolean isSavePasteToFlash() { return prefs.getBoolean(KEY_SAVE_PASTE_FLASH, false); }
-    public void setSavePasteToFlash(boolean v) { prefs.edit().putBoolean(KEY_SAVE_PASTE_FLASH, v).apply(); }
+    public void setSaveWebToFlash(boolean v) {
+        prefs.edit().putBoolean(KEY_SAVE_WEB_FLASH, v).apply();
+    }
 
-    public int getVoiceRoute() { return prefs.getInt(KEY_VOICE_ROUTE, 0); }
-    public void setVoiceRoute(int v) { prefs.edit().putInt(KEY_VOICE_ROUTE, v).apply(); }
+    public boolean isSavePasteToFlash() {
+        return prefs.getBoolean(KEY_SAVE_PASTE_FLASH, false);
+    }
 
-    public int getAiSite() { return prefs.getInt(KEY_AI_SITE, 0); }
-    public void setAiSite(int v) { prefs.edit().putInt(KEY_AI_SITE, v).apply(); }
+    public void setSavePasteToFlash(boolean v) {
+        prefs.edit().putBoolean(KEY_SAVE_PASTE_FLASH, v).apply();
+    }
 
-    public boolean isKeepScreenOn() { return prefs.getBoolean(KEY_KEEP_SCREEN, true); }
-    public void setKeepScreenOn(boolean v) { prefs.edit().putBoolean(KEY_KEEP_SCREEN, v).apply(); }
+    public int getVoiceRoute() {
+        return prefs.getInt(KEY_VOICE_ROUTE, 0);
+    }
+
+    public void setVoiceRoute(int v) {
+        prefs.edit().putInt(KEY_VOICE_ROUTE, v).apply();
+    }
+
+    public int getAiSite() {
+        return prefs.getInt(KEY_AI_SITE, 0);
+    }
+
+    public void setAiSite(int v) {
+        prefs.edit().putInt(KEY_AI_SITE, v).apply();
+    }
+
+    public boolean isKeepScreenOn() {
+        return prefs.getBoolean(KEY_KEEP_SCREEN, true);
+    }
+
+    public void setKeepScreenOn(boolean v) {
+        prefs.edit().putBoolean(KEY_KEEP_SCREEN, v).apply();
+    }
 
     public String getAiSiteUrl(int site) {
-        if (site == 1) return hotConfig.optString("chatgptUrl", "https://chatgpt.com");
-        if (site == 2) return hotConfig.optString("duckAiUrl", "https://duck.ai");
+        if (site == 1)
+            return hotConfig.optString("chatgptUrl", "https://chatgpt.com");
+        if (site == 2)
+            return hotConfig.optString("duckAiUrl", "https://duck.ai");
         return hotConfig.optString("geminiUrl", "https://gemini.google.com/app");
     }
 
@@ -244,6 +333,13 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         return ui != null;
     }
 
+    public void notifyBgConfigChanged() {
+        mainHandler.post(() -> {
+            UiBridge b = ui;
+            if (b != null) b.onWhitelistOrShizukuChanged();
+        });
+    }
+
     public void setNotificationUpdater(NotificationUpdater updater) {
         this.notifUpdater = updater;
     }
@@ -251,8 +347,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     public String buildNotificationText() {
         if (ble.isConnected()) {
             String base = (lastBatPct >= 0)
-                ? ("Đã nối • Pin " + lastBatPct + "%" + (lastBatCharging ? " (sạc)" : ""))
-                : "Đã kết nối StickS3";
+                    ? ("Đã nối • Pin " + lastBatPct + "%" + (lastBatCharging ? " (sạc)" : ""))
+                    : "Đã kết nối StickS3";
             if (aiWaitingReply && lastAiStatus != null && !lastAiStatus.isEmpty()) {
                 return base + " • " + lastAiStatus;
             }
@@ -263,19 +359,20 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             return "Chờ bật StickS3 (BLE tự nối)";
         }
         return lastBleStateMsg != null && !lastBleStateMsg.isEmpty()
-            ? lastBleStateMsg
-            : "Đang chờ bật StickS3";
+                ? lastBleStateMsg
+                : "Đang chờ bật StickS3";
     }
 
     private void updateNotif(String overrideText) {
         NotificationUpdater u = notifUpdater;
-        if (u == null) return;
+        if (u == null)
+            return;
         mainHandler.post(() -> {
             NotificationUpdater nu = notifUpdater;
             if (nu != null) {
                 nu.updateNotification(
-                    overrideText != null ? overrideText : buildNotificationText(),
-                    ble.isConnected());
+                        overrideText != null ? overrideText : buildNotificationText(),
+                        ble.isConnected());
             }
         });
     }
@@ -302,7 +399,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             if (wakeLock != null && !wakeLock.isHeld()) {
                 wakeLock.acquire(90_000L);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
     }
 
     public void releaseWakeLock() {
@@ -310,7 +408,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
     }
 
     // =========================================================================
@@ -318,7 +417,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     // =========================================================================
     @SuppressLint("SetJavaScriptEnabled")
     public WebView ensureWebView(boolean loadInitialUrl) {
-        if (webView != null) return webView;
+        if (webView != null)
+            return webView;
         webViewCtx = new MutableContextWrapper(appCtx);
         final WebView wv = new WebView(webViewCtx);
         WebSettings ws = wv.getSettings();
@@ -337,11 +437,12 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         wv.addJavascriptInterface(new GeminiJsBridge(), "StickS3Bridge");
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams params) {
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback,
+                    FileChooserParams params) {
                 if (pendingAutoUploadUri != null) {
                     Uri u = pendingAutoUploadUri;
                     pendingAutoUploadUri = null;
-                    filePathCallback.onReceiveValue(new Uri[]{u});
+                    filePathCallback.onReceiveValue(new Uri[] { u });
                     return true;
                 }
                 UiBridge b = ui;
@@ -360,13 +461,28 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                boolean httpPage = (url != null && (url.startsWith("http://") || url.startsWith("https://")));
+                webPageLoaded = httpPage;
                 injectHotBridge();
+                if (httpPage && pendingWebAction != null) {
+                    final Runnable act = pendingWebAction;
+                    final long at = pendingWebActionAt;
+                    pendingWebAction = null;
+                    if (pendingWebFallbackTask != null) {
+                        mainHandler.removeCallbacks(pendingWebFallbackTask);
+                        pendingWebFallbackTask = null;
+                    }
+                    if (System.currentTimeMillis() - at < 15000L) {
+                        mainHandler.postDelayed(act, 350L);
+                    }
+                }
                 long now = System.currentTimeMillis();
                 if (now - lastSessionBackupMs > 25000L) {
                     lastSessionBackupMs = now;
                     AiSessionCache.backupNow(appCtx, view, (ok, summary) -> {
                         UiBridge b = ui;
-                        if (b != null) b.onSessionInfoUpdated(summary);
+                        if (b != null)
+                            b.onSessionInfoUpdated(summary);
                     });
                 }
             }
@@ -379,6 +495,7 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             }
         });
 
+        webPageLoaded = false;
         webView = wv;
         wv.onResume();
         wv.resumeTimers();
@@ -427,13 +544,14 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         attachedHost = host;
         host.removeAllViews();
         host.addView(wv, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         wv.onResume();
         wv.resumeTimers();
     }
 
     public void detachWebView(Activity act) {
-        if (webView == null) return;
+        if (webView == null)
+            return;
         if (attachedHost != null && webView.getParent() == attachedHost) {
             attachedHost.removeView(webView);
         }
@@ -449,6 +567,12 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     }
 
     public void destroyWebViewNow() {
+        webPageLoaded = false;
+        pendingWebAction = null;
+        if (pendingWebFallbackTask != null) {
+            mainHandler.removeCallbacks(pendingWebFallbackTask);
+            pendingWebFallbackTask = null;
+        }
         WebView wv = webView;
         webView = null;
         attachedHost = null;
@@ -458,37 +582,66 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
                     ((ViewGroup) wv.getParent()).removeView(wv);
                 }
                 wv.destroy();
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            }
         }
         webViewCtx = null;
     }
 
     public void loadAiSite(int site) {
         setAiSite(site);
+        webPageLoaded = false;
         WebView wv = ensureWebView(false);
         wv.loadUrl(getAiSiteUrl(site));
     }
 
     public void injectHotBridge() {
-        if (webView == null) return;
+        if (webView == null)
+            return;
         String script = hotUpdater.readHotFile("gemini_bridge.js");
         if (!script.isEmpty()) {
             webView.evaluateJavascript(
-                script + "\nif(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + isAutoPushWeb() + ");",
-                null);
+                    script + "\nif(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush("
+                            + isAutoPushWeb() + ");",
+                    null);
         }
     }
 
     public void ensureBridgeThen(Runnable action) {
-        WebView wv = ensureWebView(false);
+        WebView wv = ensureWebView(true);
+        String curUrl = wv.getUrl();
+        boolean ready = webPageLoaded && curUrl != null
+            && (curUrl.startsWith("http://") || curUrl.startsWith("https://"));
+        if (!ready) {
+            pendingWebAction = () -> ensureBridgeThen(action);
+            pendingWebActionAt = System.currentTimeMillis();
+            if (pendingWebFallbackTask != null) {
+                mainHandler.removeCallbacks(pendingWebFallbackTask);
+            }
+            pendingWebFallbackTask = () -> {
+                Runnable act = pendingWebAction;
+                pendingWebAction = null;
+                pendingWebFallbackTask = null;
+                if (act != null && webView != null) {
+                    webPageLoaded = true;
+                    act.run();
+                }
+            };
+            mainHandler.postDelayed(pendingWebFallbackTask, 12000L);
+            if (curUrl == null || curUrl.isEmpty() || "about:blank".equals(curUrl)) {
+                wv.loadUrl(getAiSiteUrl(getAiSite()));
+            }
+            return;
+        }
         String script = hotUpdater.readHotFile("gemini_bridge.js");
         if (script.isEmpty()) {
             action.run();
             return;
         }
         wv.evaluateJavascript(
-            script + "\nif(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + isAutoPushWeb() + ");",
-            v -> action.run());
+                script + "\nif(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush("
+                        + isAutoPushWeb() + ");",
+                v -> action.run());
     }
 
     // =========================================================================
@@ -509,7 +662,7 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         ble.sendStatus("Đang gửi tệp AI...");
         ensureBridgeThen(() -> {
             String js = "window.__sticks3.sendFileAsText(" + JSONObject.quote(fileName) + "," +
-                JSONObject.quote(md) + ",true," + hotConfig.toString() + ")";
+                    JSONObject.quote(md) + ",true," + hotConfig.toString() + ")";
             webView.evaluateJavascript(js, null);
         });
     }
@@ -549,7 +702,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
                 byte[] wavBytes = readFileBytes(wavFile);
                 String b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP);
                 mainHandler.post(() -> ensureBridgeThen(() -> {
-                    String js = "window.__sticks3.askAudio(" + JSONObject.quote(b64) + ",'sticks3_voice.wav'," + hotConfig.toString() + ")";
+                    String js = "window.__sticks3.askAudio(" + JSONObject.quote(b64) + ",'sticks3_voice.wav',"
+                            + hotConfig.toString() + ")";
                     webView.evaluateJavascript(js, null);
                 }));
             } catch (Exception e) {
@@ -566,31 +720,33 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     }
 
     public void extractGeminiAndSend(UsbStickS3 usbFallback) {
-        ensureBridgeThen(() -> webView.evaluateJavascript("window.__sticks3 ? window.__sticks3.extractLatest() : ''", value -> {
-            if (value == null || value.equals("null")) {
-                setWebInfo("Chưa có câu trả lời");
-                return;
-            }
-            try {
-                String text = new JSONArray("[" + value + "]").getString(0);
-                text = OfficeConverter.normalizeLatex(text);
-                if (text.isEmpty()) {
-                    setWebInfo("Chưa có câu trả lời");
-                    return;
-                }
-                boolean save = isSaveWebToFlash();
-                String outTitle = save
-                    ? ("AI_" + new SimpleDateFormat("HHmmss", Locale.ROOT).format(new Date()))
-                    : "AI";
-                lastAiTitle = outTitle;
-                lastAiBody = text;
-                UiBridge b = ui;
-                if (b != null) b.onPasteContent(outTitle, text);
-                pushToStickS3(outTitle, text, save, usbFallback);
-            } catch (Exception e) {
-                setWebInfo("Lỗi đọc: " + e.getMessage());
-            }
-        }));
+        ensureBridgeThen(
+                () -> webView.evaluateJavascript("window.__sticks3 ? window.__sticks3.extractLatest() : ''", value -> {
+                    if (value == null || value.equals("null")) {
+                        setWebInfo("Chưa có câu trả lời");
+                        return;
+                    }
+                    try {
+                        String text = new JSONArray("[" + value + "]").getString(0);
+                        text = OfficeConverter.normalizeLatex(text);
+                        if (text.isEmpty()) {
+                            setWebInfo("Chưa có câu trả lời");
+                            return;
+                        }
+                        boolean save = isSaveWebToFlash();
+                        String outTitle = save
+                                ? ("AI_" + new SimpleDateFormat("HHmmss", Locale.ROOT).format(new Date()))
+                                : "AI";
+                        lastAiTitle = outTitle;
+                        lastAiBody = text;
+                        UiBridge b = ui;
+                        if (b != null)
+                            b.onPasteContent(outTitle, text);
+                        pushToStickS3(outTitle, text, save, usbFallback);
+                    } catch (Exception e) {
+                        setWebInfo("Lỗi đọc: " + e.getMessage());
+                    }
+                }));
     }
 
     public void searchWikiAndSend(String q, UsbStickS3 usbFallback) {
@@ -602,22 +758,26 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         ble.sendStatus("Đang tra Wiki...");
         new Thread(() -> {
             try {
-                String sUrl = "https://vi.wikipedia.org/w/api.php?action=query&list=search&srlimit=1&format=json&srsearch=" +
-                    URLEncoder.encode(q, "UTF-8");
+                String sUrl = "https://vi.wikipedia.org/w/api.php?action=query&list=search&srlimit=1&format=json&srsearch="
+                        +
+                        URLEncoder.encode(q, "UTF-8");
                 JSONObject sr = new JSONObject(httpGet(sUrl));
                 JSONArray hits = sr.getJSONObject("query").getJSONArray("search");
                 if (hits.length() == 0) {
                     mainHandler.post(() -> {
                         setSearchStatus("Không thấy trên Wiki");
-                        if (isAutoModeEnabled()) runGeminiAutoText(q);
-                        else releaseWakeLock();
+                        if (isAutoModeEnabled())
+                            runGeminiAutoText(q);
+                        else
+                            releaseWakeLock();
                     });
                     return;
                 }
                 JSONObject hit = hits.getJSONObject(0);
                 String title = hit.getString("title");
                 int pageId = hit.getInt("pageid");
-                String eUrl = "https://vi.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&format=json&pageids=" + pageId;
+                String eUrl = "https://vi.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&format=json&pageids="
+                        + pageId;
                 JSONObject er = new JSONObject(httpGet(eUrl));
                 JSONObject pages = er.getJSONObject("query").getJSONObject("pages");
                 Iterator<String> it = pages.keys();
@@ -629,14 +789,16 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
                     });
                     return;
                 }
-                if (extract.length() > 3000) extract = extract.substring(0, 3000) + "...";
+                if (extract.length() > 3000)
+                    extract = extract.substring(0, 3000) + "...";
                 String md = "# " + title + "\n\n" + extract + "\n\n---\nWikipedia tiếng Việt";
                 mainHandler.post(() -> {
                     releaseWakeLock();
                     lastAiTitle = title;
                     lastAiBody = md;
                     UiBridge b = ui;
-                    if (b != null) b.onPasteContent(title, md);
+                    if (b != null)
+                        b.onPasteContent(title, md);
                     pushToStickS3(title, md, isSavePasteToFlash(), usbFallback);
                     setSearchStatus("Đã gửi: " + title);
                 });
@@ -660,7 +822,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         byte[] utf8 = md.getBytes(StandardCharsets.UTF_8);
         if (utf8.length > MAX_DOC_BYTES) {
             int end = MAX_DOC_BYTES;
-            while (end > 0 && (utf8[end] & 0xC0) == 0x80) end--;
+            while (end > 0 && (utf8[end] & 0xC0) == 0x80)
+                end--;
             md = new String(utf8, 0, end, StandardCharsets.UTF_8);
             utf8 = md.getBytes(StandardCharsets.UTF_8);
             postToast("Vượt 395 KB — tự cắt phần đầu");
@@ -674,23 +837,29 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             ble.sendText(safeTitle, md, save);
             return;
         }
-        if (usbFallback != null && usbFallback.hasConnectedStickS3()) {
+        UsbStickS3 usb = (usbFallback != null) ? usbFallback : (ui != null ? ui.getUsbFallback() : null);
+        if (usb != null && usb.hasConnectedStickS3()) {
             final String fTitle = safeTitle;
             final String fMd = md;
             String msg = "Gửi USB-C " + fTitle + " (" + kb + " KB)...";
             setWebInfo(msg);
-            usbFallback.sendDocOverUsb(fTitle, fMd, save, new UsbStickS3.Callback() {
-                @Override public void onProgress(String p) {
+            usb.sendDocOverUsb(fTitle, fMd, save, new UsbStickS3.Callback() {
+                @Override
+                public void onProgress(String p) {
                     setWebInfo(p);
                     UiBridge b = ui;
-                    if (b != null) b.onTextSent(true, p, false);
+                    if (b != null)
+                        b.onTextSent(true, p, false);
                 }
-                @Override public void onDone(boolean ok, String summary, String log) {
+
+                @Override
+                public void onDone(boolean ok, String summary, String log) {
                     setWebInfo(summary);
                     setSearchStatus(summary);
                     postToast(summary);
                     UiBridge b = ui;
-                    if (b != null) b.onTextSent(ok, summary, ok && save);
+                    if (b != null)
+                        b.onTextSent(ok, summary, ok && save);
                 }
             });
             return;
@@ -742,7 +911,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
                 lastAiTitle = outTitle;
                 lastAiBody = clean;
                 UiBridge b = ui;
-                if (b != null) b.onPasteContent(outTitle, clean);
+                if (b != null)
+                    b.onPasteContent(outTitle, clean);
                 pushToStickS3(outTitle, clean, save, null);
                 updateNotif(null);
             });
@@ -762,7 +932,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
                 updateNotif(null);
                 mainHandler.postDelayed(() -> {
                     UiBridge b = ui;
-                    if (b != null) b.onRestoreTopConnStatus();
+                    if (b != null)
+                        b.onRestoreTopConnStatus();
                 }, 2000);
             });
         }
@@ -799,7 +970,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         lastBleConnected = connected;
         RemoteDebugBridge.log("BLE: " + msg);
         UiBridge b = ui;
-        if (b != null) b.onBleState(msg, connected);
+        if (b != null)
+            b.onBleState(msg, connected);
         updateNotif(null);
     }
 
@@ -808,7 +980,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         lastBatPct = pct;
         lastBatCharging = charging;
         UiBridge b = ui;
-        if (b != null) b.onBattery(pct, charging);
+        if (b != null)
+            b.onBattery(pct, charging);
         updateNotif(null);
     }
 
@@ -835,8 +1008,10 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
 
     @Override
     public void onVoicePartial(byte[] adpcmSnapshot, int sampleRate, int elapsedMs) {
-        if (!voiceStreamingActive || adpcmSnapshot == null || adpcmSnapshot.length < 4000) return;
-        if (!partialSttBusy.compareAndSet(false, true)) return;
+        if (!voiceStreamingActive || adpcmSnapshot == null || adpcmSnapshot.length < 4000)
+            return;
+        if (!partialSttBusy.compareAndSet(false, true))
+            return;
 
         new Thread(() -> {
             try {
@@ -847,15 +1022,17 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
                 }
                 int maxSamples = 192000;
                 short[] slice = (fullPcm.length > maxSamples)
-                    ? java.util.Arrays.copyOfRange(fullPcm, fullPcm.length - maxSamples, fullPcm.length)
-                    : fullPcm;
+                        ? java.util.Arrays.copyOfRange(fullPcm, fullPcm.length - maxSamples, fullPcm.length)
+                        : fullPcm;
                 LocalSttEngine.transcribe(appCtx, slice, sampleRate, new LocalSttEngine.Callback() {
                     @Override
                     public void onResult(String text) {
                         partialSttBusy.set(false);
-                        if (!voiceStreamingActive) return;
+                        if (!voiceStreamingActive)
+                            return;
                         String clean = (text == null) ? "" : text.trim();
-                        if (clean.isEmpty() || clean.equals(lastSentCaption)) return;
+                        if (clean.isEmpty() || clean.equals(lastSentCaption))
+                            return;
                         lastSentCaption = clean;
                         setVoiceStatus(clean);
                         setWebInfo(clean);
@@ -896,10 +1073,12 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             lastWavFile = f;
             lastPcm = pcm;
             lastSampleRate = sampleRate;
-            String msg = String.format(Locale.ROOT, "Đã nhận %.1fs (%d KB)", durationMs / 1000.0, wavBytes.length / 1024);
+            String msg = String.format(Locale.ROOT, "Đã nhận %.1fs (%d KB)", durationMs / 1000.0,
+                    wavBytes.length / 1024);
             setVoiceStatus(msg);
             UiBridge b = ui;
-            if (b != null) b.onVoiceAudioReady(f, pcm, sampleRate, durationMs);
+            if (b != null)
+                b.onVoiceAudioReady(f, pcm, sampleRate, durationMs);
 
             if (!isAutoModeEnabled()) {
                 setWebInfo(msg);
@@ -974,7 +1153,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     public void onTextProgress(int sentBytes, int totalBytes, int pct) {
         setAiStatus("Đang gửi S3: " + pct + "%");
         UiBridge b = ui;
-        if (b != null) b.onTextProgress(sentBytes, totalBytes, pct);
+        if (b != null)
+            b.onTextProgress(sentBytes, totalBytes, pct);
     }
 
     @Override
@@ -987,18 +1167,21 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         boolean doRefresh = ok && pendingSaveDocRefresh;
         pendingSaveDocRefresh = false;
         UiBridge b = ui;
-        if (b != null) b.onTextSent(ok, info, doRefresh);
+        if (b != null)
+            b.onTextSent(ok, info, doRefresh);
         updateNotif(null);
         mainHandler.postDelayed(() -> {
             UiBridge cur = ui;
-            if (cur != null) cur.onRestoreTopConnStatus();
+            if (cur != null)
+                cur.onRestoreTopConnStatus();
         }, 1500);
     }
 
     @Override
     public void onDocListReceived(long usedBytes, long totalBytes, List<String[]> docs) {
         UiBridge b = ui;
-        if (b != null) b.onDocListReceived(usedBytes, totalBytes, docs);
+        if (b != null)
+            b.onDocListReceived(usedBytes, totalBytes, docs);
     }
 
     // =========================================================================
@@ -1006,16 +1189,20 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     // =========================================================================
     @Override
     public void onShizukuChanged() {
-        if (isWhitelistEnabled() && isShizukuModeEnabled() && ShizukuBridge.hasPermission() && !shizukuAutoApplied) {
+        if (!ShizukuBridge.isBinderAlive()) {
+            shizukuAutoApplied = false;
+        } else if (isWhitelistEnabled() && isShizukuModeEnabled() && ShizukuBridge.hasPermission() && !shizukuAutoApplied) {
             shizukuAutoApplied = true;
             ShizukuBridge.applyDeepWhitelist(appCtx, (ok, summary, detail) -> {
                 RemoteDebugBridge.log("Shizuku auto-whitelist: " + summary);
                 UiBridge b = ui;
-                if (b != null) b.onWhitelistOrShizukuChanged();
+                if (b != null)
+                    b.onWhitelistOrShizukuChanged();
             });
         }
         UiBridge b = ui;
-        if (b != null) b.onWhitelistOrShizukuChanged();
+        if (b != null)
+            b.onWhitelistOrShizukuChanged();
     }
 
     @Override
@@ -1025,11 +1212,13 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
             ShizukuBridge.applyDeepWhitelist(appCtx, (ok, summary, detail) -> {
                 postToast(summary);
                 UiBridge b = ui;
-                if (b != null) b.onWhitelistOrShizukuChanged();
+                if (b != null)
+                    b.onWhitelistOrShizukuChanged();
             });
         }
         UiBridge b = ui;
-        if (b != null) b.onWhitelistOrShizukuChanged();
+        if (b != null)
+            b.onWhitelistOrShizukuChanged();
     }
 
     // =========================================================================
@@ -1038,29 +1227,34 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
     private void setAiStatus(String msg) {
         lastAiStatus = msg != null ? msg : "";
         UiBridge b = ui;
-        if (b != null && !lastAiStatus.isEmpty()) b.onTopAiStatus(lastAiStatus);
+        if (b != null && !lastAiStatus.isEmpty())
+            b.onTopAiStatus(lastAiStatus);
     }
 
     private void setWebInfo(String msg) {
         lastWebInfo = msg != null ? msg : "";
         UiBridge b = ui;
-        if (b != null) b.onWebInfo(lastWebInfo);
+        if (b != null)
+            b.onWebInfo(lastWebInfo);
     }
 
     private void setVoiceStatus(String msg) {
         lastVoiceStatus = msg != null ? msg : "";
         UiBridge b = ui;
-        if (b != null) b.onVoiceStatus(lastVoiceStatus);
+        if (b != null)
+            b.onVoiceStatus(lastVoiceStatus);
     }
 
     private void setSearchStatus(String msg) {
         UiBridge b = ui;
-        if (b != null) b.onSearchStatus(msg);
+        if (b != null)
+            b.onSearchStatus(msg);
     }
 
     private void postToast(String msg) {
         UiBridge b = ui;
-        if (b != null && msg != null && !msg.isEmpty()) b.onToast(msg);
+        if (b != null && msg != null && !msg.isEmpty())
+            b.onToast(msg);
     }
 
     private String httpGet(String urlStr) throws Exception {
@@ -1071,7 +1265,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         try (InputStream is = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buf = new byte[4096];
             int n;
-            while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
+            while ((n = is.read(buf)) != -1)
+                out.write(buf, 0, n);
             return new String(out.toByteArray(), StandardCharsets.UTF_8);
         } finally {
             conn.disconnect();
@@ -1082,7 +1277,8 @@ public class StickS3Core implements BleManager.Listener, ShizukuBridge.Listener 
         try (FileInputStream fis = new FileInputStream(f); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
             int n;
-            while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
+            while ((n = fis.read(buf)) != -1)
+                baos.write(buf, 0, n);
             return baos.toByteArray();
         }
     }

@@ -119,8 +119,21 @@ Assert-True ($szb -match 'restrict-background-whitelist') "ShizukuBridge.java ma
 
 $core = Get-Content "$root\AndroidApp\src\com\sticks3\companion\StickS3Core.java" -Raw
 Assert-True ($core -match 'onRenderProcessGone') "StickS3Core.java recovers from WebView renderer kill"
+Assert-True ($core -match 'webPageLoaded') "StickS3Core.java guards cold WebView race with webPageLoaded"
+Assert-True ($core -match 'getUsbFallback') "StickS3Core.java falls back to USB-C when BLE is offline"
 $coreCode = (Get-Content "$root\AndroidApp\src\com\sticks3\companion\StickS3Core.java" | Where-Object { $_ -notmatch '^\s*(//|\*|/\*)' }) -join "`n"
 Assert-True ($coreCode -notmatch '\.setCookie\(') "StickS3Core.java never calls CookieManager.setCookie()"
+
+# 5c. v3.9 Critical audit regression guards
+Assert-True ($dl -match 'if \(i > start\)') "doc_layout.cpp guarantees forward progress on unclosed $/\\( tokens"
+$oc = Get-Content "$root\AndroidApp\src\com\sticks3\companion\OfficeConverter.java" -Raw
+Assert-True ($oc -match 'MAX_ZIP_TOTAL_BYTES') "OfficeConverter.java enforces zip-bomb total byte cap"
+Assert-True ($oc -notmatch 'while\s*\(!\(ev == XmlPullParser\.END_TAG') "OfficeConverter.java checks END_DOCUMENT on every inner XML loop"
+Assert-True ($bmj -match 'gatt != g') "BleManager.java ignores stale GATT disconnect callbacks"
+Assert-True ($bmj -match 'scanTimeoutTask') "BleManager.java cancels previous scan timeout before rescheduling"
+$gbjs = Get-Content "$root\AndroidApp\assets\hot\gemini_bridge.js" -Raw
+Assert-True ($gbjs -notmatch 'rawText\.length < 2') "gemini_bridge.js allows 1-char MCQ replies (rawText)"
+Assert-True ($gbjs -notmatch 'currentText\.length < 2') "gemini_bridge.js allows 1-char MCQ replies (currentText)"
 
 # 6. AiSessionCache.java cookie DB safety (ignore comments)
 $ascCode = (Get-Content "$root\AndroidApp\src\com\sticks3\companion\AiSessionCache.java" | Where-Object { $_ -notmatch '^\s*(//|\*|/\*)' }) -join "`n"

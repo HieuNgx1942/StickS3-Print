@@ -10,6 +10,8 @@ struct DocInfo {
 
 namespace Storage {
 
+constexpr size_t MAX_DOC_BYTES = 400 * 1024; // 400 KB per essay (layout lives in 8 MB PSRAM!)
+
 bool init();
 void seedDefaultsIfEmpty();
 

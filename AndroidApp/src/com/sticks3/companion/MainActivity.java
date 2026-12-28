@@ -1992,6 +1992,11 @@ public class MainActivity extends Activity implements StickS3Core.UiBridge {
     }
 
     @Override
+    public UsbStickS3 getUsbFallback() {
+        return usbHelper;
+    }
+
+    @Override
     public boolean onOpenWebFileChooser(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
         if (webFileCallback != null) {
             webFileCallback.onReceiveValue(null);

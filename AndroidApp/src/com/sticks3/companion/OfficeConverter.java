@@ -26,7 +26,13 @@ import java.util.zip.ZipInputStream;
  */
 public class OfficeConverter {
 
+    private static final int MAX_INPUT_BYTES = 24 * 1024 * 1024;
+    private static final int MAX_ZIP_TOTAL_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_ZIP_ENTRIES = 512;
+    private static final int MAX_OLE_STREAM_BYTES = 16 * 1024 * 1024;
+
     public static String readFileToMarkdown(InputStream in, String fileName) throws Exception {
+        if (in == null) return "";
         String lower = (fileName != null) ? fileName.toLowerCase(Locale.ROOT) : "";
         byte[] all = readAllBytes(in);
         if (all.length == 0) return "";
@@ -111,15 +117,15 @@ public class OfficeConverter {
     private static String parseWordTable(XmlPullParser p) throws Exception {
         List<List<String>> rows = new ArrayList<>();
         int ev = p.next();
-        while (!(ev == XmlPullParser.END_TAG && "tbl".equals(p.getName()))) {
+        while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "tbl".equals(p.getName()))) {
             if (ev == XmlPullParser.START_TAG && "tr".equals(p.getName())) {
                 List<String> cells = new ArrayList<>();
                 ev = p.next();
-                while (!(ev == XmlPullParser.END_TAG && "tr".equals(p.getName()))) {
+                while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "tr".equals(p.getName()))) {
                     if (ev == XmlPullParser.START_TAG && "tc".equals(p.getName())) {
                         StringBuilder cellBuf = new StringBuilder();
                         ev = p.next();
-                        while (!(ev == XmlPullParser.END_TAG && "tc".equals(p.getName()))) {
+                        while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "tc".equals(p.getName()))) {
                             if (ev == XmlPullParser.START_TAG && "p".equals(p.getName())) {
                                 String pl = parseWordParagraph(p).trim();
                                 if (!pl.isEmpty()) {
@@ -131,11 +137,11 @@ public class OfficeConverter {
                         }
                         cells.add(cellBuf.toString());
                     }
-                    ev = p.next();
+                    if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                 }
                 if (!cells.isEmpty()) rows.add(cells);
             }
-            ev = p.next();
+            if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
         }
         return rowsToCards(rows);
     }
@@ -145,7 +151,7 @@ public class OfficeConverter {
         String style = "";
         boolean isList = false;
         int ev = p.next();
-        while (!(ev == XmlPullParser.END_TAG && "p".equals(p.getName()))) {
+        while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "p".equals(p.getName()))) {
             if (ev == XmlPullParser.START_TAG) {
                 String n = p.getName();
                 if ("pStyle".equals(n)) {
@@ -166,7 +172,7 @@ public class OfficeConverter {
                     sb.append(" ");
                 }
             }
-            ev = p.next();
+            if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
         }
         String text = sb.toString().trim();
         if (text.isEmpty()) return "";
@@ -181,7 +187,7 @@ public class OfficeConverter {
     private static String parseOmlChildren(XmlPullParser p, String endTag) throws Exception {
         StringBuilder sb = new StringBuilder();
         int ev = p.next();
-        while (!(ev == XmlPullParser.END_TAG && endTag.equals(p.getName()))) {
+        while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && endTag.equals(p.getName()))) {
             if (ev == XmlPullParser.START_TAG) {
                 String n = p.getName();
                 if ("oMath".equals(n)) {
@@ -191,54 +197,54 @@ public class OfficeConverter {
                 } else if ("f".equals(n)) {
                     String num = "", den = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "f".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "f".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "num".equals(p.getName())) num = parseOmlChildren(p, "num");
                         else if (ev == XmlPullParser.START_TAG && "den".equals(p.getName())) den = parseOmlChildren(p, "den");
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append("\\frac{").append(num).append("}{").append(den).append("}");
                 } else if ("rad".equals(n)) {
                     String deg = "", e = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "rad".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "rad".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "deg".equals(p.getName())) deg = parseOmlChildren(p, "deg").trim();
                         else if (ev == XmlPullParser.START_TAG && "e".equals(p.getName())) e = parseOmlChildren(p, "e");
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     if (!deg.isEmpty()) sb.append("\\sqrt[").append(deg).append("]{").append(e).append("}");
                     else sb.append("\\sqrt{").append(e).append("}");
                 } else if ("sSup".equals(n)) {
                     String base = "", sup = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "sSup".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "sSup".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "e".equals(p.getName())) base = parseOmlChildren(p, "e");
                         else if (ev == XmlPullParser.START_TAG && "sup".equals(p.getName())) sup = parseOmlChildren(p, "sup");
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append("{").append(base).append("}^{").append(sup).append("}");
                 } else if ("sSub".equals(n)) {
                     String base = "", sub = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "sSub".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "sSub".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "e".equals(p.getName())) base = parseOmlChildren(p, "e");
                         else if (ev == XmlPullParser.START_TAG && "sub".equals(p.getName())) sub = parseOmlChildren(p, "sub");
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append("{").append(base).append("}_{").append(sub).append("}");
                 } else if ("sSubSup".equals(n)) {
                     String base = "", sub = "", sup = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "sSubSup".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "sSubSup".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "e".equals(p.getName())) base = parseOmlChildren(p, "e");
                         else if (ev == XmlPullParser.START_TAG && "sub".equals(p.getName())) sub = parseOmlChildren(p, "sub");
                         else if (ev == XmlPullParser.START_TAG && "sup".equals(p.getName())) sup = parseOmlChildren(p, "sup");
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append("{").append(base).append("}_{").append(sub).append("}^{").append(sup).append("}");
                 } else if ("nary".equals(n)) {
                     String chr = "\\sum", sub = "", sup = "", e = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "nary".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "nary".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG) {
                             String cn = p.getName();
                             if ("chr".equals(cn)) {
@@ -250,7 +256,7 @@ public class OfficeConverter {
                             else if ("sup".equals(cn)) sup = parseOmlChildren(p, "sup").trim();
                             else if ("e".equals(cn)) e = parseOmlChildren(p, "e");
                         }
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append(chr);
                     if (!sub.isEmpty()) sb.append("_{").append(sub).append("}");
@@ -259,7 +265,7 @@ public class OfficeConverter {
                 } else if ("d".equals(n)) {
                     String beg = "(", end = ")", e = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "d".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "d".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG) {
                             String cn = p.getName();
                             if ("begChr".equals(cn)) { String v = attrVal(p, "val"); if (!v.isEmpty()) beg = v; }
@@ -269,25 +275,25 @@ public class OfficeConverter {
                                 e = e.isEmpty() ? part : (e + ", " + part);
                             }
                         }
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append("\\left").append(escapeDelim(beg)).append(e).append("\\right").append(escapeDelim(end));
                 } else if ("m".equals(n)) {
                     List<List<String>> matRows = new ArrayList<>();
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "m".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "m".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "mr".equals(p.getName())) {
                             List<String> mr = new ArrayList<>();
                             ev = p.next();
-                            while (!(ev == XmlPullParser.END_TAG && "mr".equals(p.getName()))) {
+                            while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "mr".equals(p.getName()))) {
                                 if (ev == XmlPullParser.START_TAG && "e".equals(p.getName())) {
                                     mr.add(parseOmlChildren(p, "e").trim());
                                 }
-                                ev = p.next();
+                                if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                             }
                             if (!mr.isEmpty()) matRows.add(mr);
                         }
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append("\\begin{pmatrix}");
                     for (int r = 0; r < matRows.size(); r++) {
@@ -298,10 +304,10 @@ public class OfficeConverter {
                 } else if ("func".equals(n)) {
                     String fName = "", e = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "func".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "func".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "fName".equals(p.getName())) fName = parseOmlChildren(p, "fName").trim();
                         else if (ev == XmlPullParser.START_TAG && "e".equals(p.getName())) e = parseOmlChildren(p, "e").trim();
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     if (!fName.isEmpty() && !fName.startsWith("\\")) {
                         String fl = fName.toLowerCase(Locale.ROOT);
@@ -314,10 +320,10 @@ public class OfficeConverter {
                 } else if ("acc".equals(n)) {
                     String chr = "", e = "";
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "acc".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "acc".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "chr".equals(p.getName())) chr = attrVal(p, "val");
                         else if (ev == XmlPullParser.START_TAG && "e".equals(p.getName())) e = parseOmlChildren(p, "e").trim();
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     String cmd = "\\vec";
                     if ("\u0302".equals(chr) || "^".equals(chr)) cmd = "\\hat";
@@ -326,7 +332,7 @@ public class OfficeConverter {
                     sb.append(cmd).append("{").append(e).append("}");
                 }
             }
-            ev = p.next();
+            if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
         }
         return sb.toString();
     }
@@ -351,11 +357,11 @@ public class OfficeConverter {
                 if (ev == XmlPullParser.START_TAG && "si".equals(ssp.getName())) {
                     StringBuilder sb = new StringBuilder();
                     ev = ssp.next();
-                    while (!(ev == XmlPullParser.END_TAG && "si".equals(ssp.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "si".equals(ssp.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "t".equals(ssp.getName())) {
                             sb.append(readTagText(ssp));
                         }
-                        ev = ssp.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = ssp.next();
                     }
                     sharedStrings.add(sb.toString());
                 }
@@ -399,7 +405,7 @@ public class OfficeConverter {
                 Map<Integer, String> rowMap = new TreeMap<>();
                 int nextCol = 0;
                 ev = p.next();
-                while (!(ev == XmlPullParser.END_TAG && "row".equals(p.getName()))) {
+                while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "row".equals(p.getName()))) {
                     if (ev == XmlPullParser.START_TAG && "c".equals(p.getName())) {
                         String ref = attrVal(p, "r");
                         String type = attrVal(p, "t");
@@ -407,7 +413,7 @@ public class OfficeConverter {
                         nextCol = colIdx + 1;
                         String val = "";
                         ev = p.next();
-                        while (!(ev == XmlPullParser.END_TAG && "c".equals(p.getName()))) {
+                        while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "c".equals(p.getName()))) {
                             if (ev == XmlPullParser.START_TAG) {
                                 String cn = p.getName();
                                 if ("v".equals(cn)) {
@@ -426,14 +432,14 @@ public class OfficeConverter {
                                     val += readTagText(p);
                                 }
                             }
-                            ev = p.next();
+                            if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                         }
                         if (!val.trim().isEmpty()) {
                             rowMap.put(colIdx, val.trim());
                             if (colIdx + 1 > maxCols) maxCols = colIdx + 1;
                         }
                     }
-                    ev = p.next();
+                    if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                 }
                 if (!rowMap.isEmpty()) {
                     List<String> dense = new ArrayList<>(Collections.nCopies(Math.max(1, maxCols), ""));
@@ -540,27 +546,27 @@ public class OfficeConverter {
                 if ("tbl".equals(n)) {
                     List<List<String>> rows = new ArrayList<>();
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "tbl".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "tbl".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "tr".equals(p.getName())) {
                             List<String> cells = new ArrayList<>();
                             ev = p.next();
-                            while (!(ev == XmlPullParser.END_TAG && "tr".equals(p.getName()))) {
+                            while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "tr".equals(p.getName()))) {
                                 if (ev == XmlPullParser.START_TAG && "tc".equals(p.getName())) {
                                     StringBuilder cb = new StringBuilder();
                                     ev = p.next();
-                                    while (!(ev == XmlPullParser.END_TAG && "tc".equals(p.getName()))) {
+                                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "tc".equals(p.getName()))) {
                                         if (ev == XmlPullParser.START_TAG && "t".equals(p.getName())) {
                                             cb.append(readTagText(p));
                                         }
-                                        ev = p.next();
+                                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                                     }
                                     cells.add(cb.toString().trim());
                                 }
-                                ev = p.next();
+                                if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                             }
                             if (!cells.isEmpty()) rows.add(cells);
                         }
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     sb.append(rowsToCards(rows)).append("\n");
                 } else if ("oMathPara".equals(n)) {
@@ -573,7 +579,7 @@ public class OfficeConverter {
                     StringBuilder line = new StringBuilder();
                     boolean isBullet = false;
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "p".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "p".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG) {
                             String pn = p.getName();
                             if ("buChar".equals(pn) || "buAutoNum".equals(pn)) isBullet = true;
@@ -581,7 +587,7 @@ public class OfficeConverter {
                             else if ("t".equals(pn)) line.append(readTagText(p));
                             else if ("br".equals(pn)) line.append("\n");
                         }
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     String t = line.toString().trim();
                     if (!t.isEmpty()) {
@@ -616,11 +622,11 @@ public class OfficeConverter {
                     if (!tName.isEmpty() && ext.endsWith(".ods")) out.append("# Sheet: ").append(tName).append("\n\n");
                     List<List<String>> rows = new ArrayList<>();
                     ev = p.next();
-                    while (!(ev == XmlPullParser.END_TAG && "table".equals(p.getName()))) {
+                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "table".equals(p.getName()))) {
                         if (ev == XmlPullParser.START_TAG && "table-row".equals(p.getName())) {
                             List<String> cells = new ArrayList<>();
                             ev = p.next();
-                            while (!(ev == XmlPullParser.END_TAG && "table-row".equals(p.getName()))) {
+                            while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "table-row".equals(p.getName()))) {
                                 if (ev == XmlPullParser.START_TAG && "table-cell".equals(p.getName())) {
                                     int rep = 1;
                                     try {
@@ -629,12 +635,12 @@ public class OfficeConverter {
                                     } catch (Exception ignored) {}
                                     StringBuilder cb = new StringBuilder();
                                     ev = p.next();
-                                    while (!(ev == XmlPullParser.END_TAG && "table-cell".equals(p.getName()))) {
+                                    while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && "table-cell".equals(p.getName()))) {
                                         if (ev == XmlPullParser.START_TAG && "p".equals(p.getName())) {
                                             if (cb.length() > 0) cb.append("; ");
                                             cb.append(readNestedText(p, "p"));
                                         }
-                                        ev = p.next();
+                                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                                     }
                                     String cv = cb.toString().trim();
                                     for (int k = 0; k < rep; k++) {
@@ -642,13 +648,13 @@ public class OfficeConverter {
                                         cells.add(cv);
                                     }
                                 }
-                                ev = p.next();
+                                if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                             }
                             boolean any = false;
                             for (String c : cells) if (!c.isEmpty()) { any = true; break; }
                             if (any) rows.add(cells);
                         }
-                        ev = p.next();
+                        if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
                     }
                     out.append(rowsToCards(rows)).append("\n");
                 } else if ("h".equals(n)) {
@@ -1028,6 +1034,8 @@ public class OfficeConverter {
     private static void parseBiff8Sst(List<byte[]> chunks, List<String> out) {
         if (chunks.isEmpty() || chunks.get(0).length < 8) return;
         int totalUnique = i32(chunks.get(0), 4);
+        if (totalUnique <= 0) return;
+        if (totalUnique > 200000) totalUnique = 200000;
         int ci = 0, off = 8;
         for (int s = 0; s < totalUnique && ci < chunks.size(); s++) {
             if (off + 3 > chunks.get(ci).length) { ci++; off = 0; if (ci >= chunks.size() || chunks.get(ci).length < 3) break; }
@@ -1041,10 +1049,12 @@ public class OfficeConverter {
             if (hasRich) {
                 if (off + 2 > cur.length) break;
                 rtRuns = u16(cur, off); off += 2;
+                if (rtRuns < 0) rtRuns = 0;
             }
             if (hasExt) {
                 if (off + 4 > cur.length) break;
                 extLen = i32(cur, off); off += 4;
+                if (extLen < 0) break;
             }
             StringBuilder sb = new StringBuilder();
             int rem = cch;
@@ -1097,7 +1107,7 @@ public class OfficeConverter {
             int recType = u16(ppt, pos + 2);
             long recLen = u32(ppt, pos + 4);
             int ver = verInst & 0x0F;
-            if (pos + 8 + recLen > ppt.length) break;
+            if (recLen < 0 || recLen > (long) (ppt.length - pos - 8) || recLen > MAX_OLE_STREAM_BYTES) break;
             if (recType == 0x03EE) { // Slide container
                 slideIdx++;
                 out.append("\n# Slide ").append(slideIdx).append("\n\n");
@@ -1158,15 +1168,17 @@ public class OfficeConverter {
             if (data.length < 512) throw new Exception("File OLE2 quá ngắn");
             int secShift = u16(data, 30);
             int miniShift = u16(data, 32);
+            if (secShift < 7 || secShift > 16) throw new Exception("Header OLE2 không hợp lệ (secShift)");
+            if (miniShift < 4 || miniShift > secShift) miniShift = 6;
             this.sectorSize = 1 << secShift;
             this.miniSectorSize = 1 << miniShift;
             this.miniCutoff = i32(data, 56);
-            int nFatSectors = i32(data, 44);
+            int nFatSectors = Math.max(0, Math.min(i32(data, 44), 8192));
             int dirStart = i32(data, 48);
             int miniFatStart = i32(data, 60);
-            int nMiniFatSectors = i32(data, 64);
+            int nMiniFatSectors = Math.max(0, Math.min(i32(data, 64), 4096));
             int difatStart = i32(data, 68);
-            int nDifatSectors = i32(data, 72);
+            int nDifatSectors = Math.max(0, Math.min(i32(data, 72), 1024));
 
             List<Integer> fatSectors = new ArrayList<>();
             for (int i = 0; i < 109 && fatSectors.size() < nFatSectors; i++) {
@@ -1235,10 +1247,14 @@ public class OfficeConverter {
         }
 
         private int sectorOffset(int sec) {
-            return (sec < 0) ? -1 : ((sec + 1) * sectorSize);
+            if (sec < 0) return -1;
+            long off = ((long) sec + 1L) * (long) sectorSize;
+            if (off < 0 || off >= data.length) return -1;
+            return (int) off;
         }
 
         private byte[] readChain(int startSec, int maxLen) {
+            int limit = (maxLen > 0) ? Math.min(maxLen, MAX_OLE_STREAM_BYTES) : MAX_OLE_STREAM_BYTES;
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             int sec = startSec;
             Set<Integer> seen = new HashSet<>();
@@ -1246,27 +1262,30 @@ public class OfficeConverter {
                 int off = sectorOffset(sec);
                 if (off < 0 || off >= data.length) break;
                 int len = Math.min(sectorSize, data.length - off);
-                if (maxLen > 0) len = Math.min(len, maxLen - baos.size());
+                len = Math.min(len, limit - baos.size());
                 if (len <= 0) break;
                 baos.write(data, off, len);
-                if (maxLen > 0 && baos.size() >= maxLen) break;
+                if (baos.size() >= limit) break;
                 sec = fat[sec];
             }
             return baos.toByteArray();
         }
 
         private byte[] readMiniChain(int startSec, int maxLen) {
+            if (maxLen <= 0) return new byte[0];
+            int limit = Math.min(maxLen, MAX_OLE_STREAM_BYTES);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             int sec = startSec;
             Set<Integer> seen = new HashSet<>();
             while (sec >= 0 && sec < miniFat.length && seen.add(sec)) {
-                int off = sec * miniSectorSize;
-                if (off < 0 || off >= miniStream.length) break;
+                long offLong = (long) sec * (long) miniSectorSize;
+                if (offLong < 0 || offLong >= miniStream.length) break;
+                int off = (int) offLong;
                 int len = Math.min(miniSectorSize, miniStream.length - off);
-                len = Math.min(len, maxLen - baos.size());
+                len = Math.min(len, limit - baos.size());
                 if (len <= 0) break;
                 baos.write(miniStream, off, len);
-                if (baos.size() >= maxLen) break;
+                if (baos.size() >= limit) break;
                 sec = miniFat[sec];
             }
             return baos.toByteArray();
@@ -1326,13 +1345,25 @@ public class OfficeConverter {
 
     private static Map<String, byte[]> readZipEntries(byte[] data) throws Exception {
         Map<String, byte[]> map = new HashMap<>();
+        int entries = 0;
+        int totalBytes = 0;
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(data))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
+                entries++;
+                if (entries > MAX_ZIP_ENTRIES) {
+                    throw new Exception("File ZIP có quá nhiều mục (> " + MAX_ZIP_ENTRIES + ")");
+                }
                 if (!entry.isDirectory()) {
                     String n = entry.getName();
                     if (n.endsWith(".xml") || n.endsWith(".rels")) {
-                        map.put(n, readAllBytes(zis));
+                        int remaining = MAX_ZIP_TOTAL_BYTES - totalBytes;
+                        if (remaining <= 0) {
+                            throw new Exception("Nội dung XML giải nén vượt giới hạn 16 MB");
+                        }
+                        byte[] bytes = readAllBytesCapped(zis, remaining, "Nội dung XML giải nén vượt giới hạn 16 MB");
+                        totalBytes += bytes.length;
+                        map.put(n, bytes);
                     }
                 }
             }
@@ -1368,10 +1399,21 @@ public class OfficeConverter {
     }
 
     private static byte[] readAllBytes(InputStream in) throws Exception {
+        return readAllBytesCapped(in, MAX_INPUT_BYTES, "Tệp quá lớn (> 24 MB)");
+    }
+
+    private static byte[] readAllBytesCapped(InputStream in, int maxBytes, String errMsg) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
+        int total = 0;
         int n;
-        while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                throw new Exception(errMsg);
+            }
+            baos.write(buf, 0, n);
+        }
         return baos.toByteArray();
     }
 
@@ -1386,12 +1428,12 @@ public class OfficeConverter {
     private static String readNestedText(XmlPullParser p, String endTag) throws Exception {
         StringBuilder sb = new StringBuilder();
         int ev = p.next();
-        while (!(ev == XmlPullParser.END_TAG && endTag.equals(p.getName()))) {
+        while (ev != XmlPullParser.END_DOCUMENT && !(ev == XmlPullParser.END_TAG && endTag.equals(p.getName()))) {
             if (ev == XmlPullParser.TEXT) sb.append(p.getText());
             else if (ev == XmlPullParser.START_TAG && "s".equals(p.getName())) sb.append(" ");
             else if (ev == XmlPullParser.START_TAG && "tab".equals(p.getName())) sb.append(" ");
             else if (ev == XmlPullParser.START_TAG && "line-break".equals(p.getName())) sb.append("\n");
-            ev = p.next();
+            if (ev != XmlPullParser.END_DOCUMENT) ev = p.next();
         }
         return sb.toString();
     }

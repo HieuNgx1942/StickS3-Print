@@ -113,8 +113,13 @@
       return out + '\n';
     }
     for (var i = 1; i < data.length; i++) {
-      out += '---\n';
       var row = data[i];
+      var hasAny = false;
+      for (var hc = 0; hc < row.length; hc++) {
+        if ((row[hc] || '').trim()) { hasAny = true; break; }
+      }
+      if (!hasAny) continue;
+      out += '---\n';
       for (var j = 0; j < row.length; j++) {
         var val = (row[j] || '').trim();
         if (!val) continue;
@@ -133,8 +138,10 @@
     }
     if (el.classList && (
         el.classList.contains('thoughts-container') ||
+        el.classList.contains('thought-container') ||
         el.classList.contains('thinking-indicator') ||
-        el.classList.contains('model-thoughts'))) {
+        el.classList.contains('model-thoughts') ||
+        el.classList.contains('buttons-container'))) {
       return true;
     }
     var tid = el.getAttribute ? (el.getAttribute('data-test-id') || el.getAttribute('data-testid') || '') : '';
@@ -154,7 +161,19 @@
       var codeEl = el.querySelector('code') || el;
       var cls = ((codeEl.className || '') + ' ' + (el.className || '')).toLowerCase();
       var hdrEl = el.querySelector('.code-block-decoration, .header, [data-test-id="code-block-header"]');
-      var hdrTxt = hdrEl ? (hdrEl.textContent || '').trim().toLowerCase() : '';
+      var hdrTxt = '';
+      if (hdrEl) {
+        var readHdrNoBtn = function(node) {
+          if (!node) return '';
+          if (node.nodeType === 3) return node.nodeValue || '';
+          if (node.nodeType !== 1) return '';
+          if ((node.tagName || '').toLowerCase() === 'button') return ' ';
+          var hb = '';
+          for (var hi = 0; hi < node.childNodes.length; hi++) hb += readHdrNoBtn(node.childNodes[hi]);
+          return hb;
+        };
+        hdrTxt = readHdrNoBtn(hdrEl).trim().toLowerCase();
+      }
       var langMatch = cls.match(/language-(plot|graph|bbt|variation|chart|geo|shape)\b/);
       var lang = langMatch ? langMatch[1] : '';
       if (!lang) {
@@ -165,7 +184,25 @@
         }
       }
       if (lang) {
-        var rawCode = (codeEl.textContent || '').trim();
+        var rawCode = '';
+        if (codeEl !== el) {
+          rawCode = (codeEl.textContent || '').trim();
+        } else {
+          var extractCodeText = function(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return node.nodeValue || '';
+            if (node.nodeType !== 1) return '';
+            var nt = (node.tagName || '').toLowerCase();
+            if (nt === 'button' || nt === 'svg' || nt === 'style') return '';
+            if (node.classList && (node.classList.contains('code-block-decoration') || node.classList.contains('header'))) return '';
+            var dtid = node.getAttribute ? (node.getAttribute('data-test-id') || node.getAttribute('data-testid') || '') : '';
+            if (dtid === 'code-block-header') return '';
+            var buf = '';
+            for (var ci = 0; ci < node.childNodes.length; ci++) buf += extractCodeText(node.childNodes[ci]);
+            return buf;
+          };
+          rawCode = extractCodeText(el).trim();
+        }
         return '\n```' + lang + '\n' + rawCode + '\n```\n\n';
       }
     }
@@ -487,9 +524,9 @@
       if (!blocks || !blocks.length) return;
       var curEl = blocks[blocks.length - 1];
       var rawText = extractBlock(curEl);
-      if (!rawText || rawText.length < 2) return;
+      if (!rawText) return;
       var currentText = (curEl !== state.obsLastEl) ? rawText : stripPreviousPrefix(rawText, state.lastSentText);
-      if (!currentText || currentText.length < 2 || currentText === state.lastSentText) {
+      if (!currentText || (curEl === state.obsLastEl && currentText === state.lastSentText)) {
         state.obsStableCount = 0;
         return;
       }

@@ -232,7 +232,7 @@ public class WallpaperCropView extends View {
     }
 
     public byte[] exportCroppedJpeg() {
-        if (bitmap == null || cropRect.isEmpty()) return null;
+        if (bitmap == null || bitmap.isRecycled() || cropRect.isEmpty()) return null;
         Bitmap out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         c.drawColor(0xFF000000);
@@ -243,7 +243,7 @@ public class WallpaperCropView extends View {
         m.postScale(k, k);
         c.drawBitmap(bitmap, m, imgPaint);
 
-        int[] qualities = new int[]{85, 76, 68, 58};
+        int[] qualities = new int[]{85, 76, 68, 58, 45, 35};
         byte[] best = null;
         for (int q : qualities) {
             ByteArrayOutputStream baos = new ByteArrayOutputStream(16384);
@@ -256,12 +256,14 @@ public class WallpaperCropView extends View {
     }
 
     public static Bitmap decodeSampledFromUri(Context ctx, Uri uri, int maxDim) throws Exception {
+        if (maxDim <= 0) maxDim = 1024;
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
             if (is == null) return null;
             BitmapFactory.decodeStream(is, null, bounds);
         }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
         int sample = 1;
         while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
             sample *= 2;

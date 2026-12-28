@@ -573,6 +573,10 @@ static void handleDisplayPush() {
     g_server.send(400, "application/json", "{\"error\":\"empty\"}");
     return;
   }
+  if (content.length() > Storage::MAX_DOC_BYTES) {
+    g_server.send(413, "application/json", "{\"error\":\"too_large\"}");
+    return;
+  }
   String norm = FontMgr::normalizeVietnameseUtf8(content);
   if (g_displayCb) {
     g_displayCb(title, norm, saveToFlash);

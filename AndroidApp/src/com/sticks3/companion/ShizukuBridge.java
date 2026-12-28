@@ -62,6 +62,7 @@ public class ShizukuBridge {
         }
     }
 
+    private static final Object LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
 
@@ -161,51 +162,60 @@ public class ShizukuBridge {
     }
 
     public static void onBinderReceived(IBinder newBinder, String packageName) {
-        if (binder == newBinder) return;
+        IBinder attachTarget = null;
+        boolean shouldNotify = false;
+        synchronized (LOCK) {
+            if (binder == newBinder) return;
 
-        if (newBinder == null) {
             IBinder old = binder;
             if (old != null) {
                 try { old.unlinkToDeath(DEATH_RECIPIENT, 0); } catch (Throwable ignored) {}
             }
-            binder = null;
-            service = null;
-            serverUid = -1;
-            serverVersion = -1;
-            permissionGranted = false;
-            binderReady = false;
-            preV11 = false;
+
+            if (newBinder == null) {
+                binder = null;
+                service = null;
+                serverUid = -1;
+                serverVersion = -1;
+                permissionGranted = false;
+                binderReady = false;
+                preV11 = false;
+                shouldNotify = true;
+            } else {
+                binder = newBinder;
+                service = IShizukuService.Stub.asInterface(newBinder);
+                permissionGranted = false;
+                binderReady = false;
+                preV11 = false;
+                try {
+                    newBinder.linkToDeath(DEATH_RECIPIENT, 0);
+                } catch (Throwable ignored) {}
+                attachTarget = newBinder;
+            }
+        }
+
+        if (shouldNotify) {
             notifyChanged();
             return;
         }
-
-        IBinder old = binder;
-        if (old != null) {
-            try { old.unlinkToDeath(DEATH_RECIPIENT, 0); } catch (Throwable ignored) {}
-        }
-
-        binder = newBinder;
-        service = IShizukuService.Stub.asInterface(newBinder);
-        permissionGranted = false;
-        binderReady = false;
-        preV11 = false;
-
-        try {
-            newBinder.linkToDeath(DEATH_RECIPIENT, 0);
-        } catch (Throwable ignored) {}
+        if (attachTarget == null) return;
 
         boolean attached = false;
         try {
-            attached = attachApplicationV13(newBinder, packageName);
+            attached = attachApplicationV13(attachTarget, packageName);
         } catch (Throwable ignored) {}
         if (!attached) {
             try {
-                attached = attachApplicationV11(newBinder, packageName);
+                attached = attachApplicationV11(attachTarget, packageName);
             } catch (Throwable ignored) {}
         }
         if (!attached) {
-            preV11 = true;
-            binderReady = true;
+            synchronized (LOCK) {
+                if (binder == attachTarget) {
+                    preV11 = true;
+                    binderReady = true;
+                }
+            }
             notifyChanged();
         }
     }
@@ -293,6 +303,9 @@ public class ShizukuBridge {
     }
 
     public static ShellResult execShell(String cmd, long timeoutMs) {
+        if (cmd == null || cmd.trim().isEmpty()) {
+            return new ShellResult(-1, "Lệnh rỗng");
+        }
         IShizukuService svc = service;
         if (svc == null || !isBinderAlive()) {
             return new ShellResult(-1, "Shizuku chưa sẵn sàng");

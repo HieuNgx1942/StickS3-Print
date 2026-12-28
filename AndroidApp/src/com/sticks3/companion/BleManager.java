@@ -51,6 +51,8 @@ public class BleManager {
     private volatile boolean manualDisconnect = false;
     private volatile boolean backgroundAutoConnect = false;
     private volatile boolean passiveConnecting = false;
+    private Runnable scanTimeoutTask = null;
+    private static final int MAX_AUDIO_ADPCM_BYTES = 4 * 1024 * 1024;
     private String lastDeviceMac = "";
     private int reconnectAttempts = 0;
     private static final int MAX_RECONNECT_ATTEMPTS = 5;
@@ -297,7 +299,11 @@ public class BleManager {
             postState("Lỗi quét BLE", false);
             return;
         }
-        mainHandler.postDelayed(() -> {
+        if (scanTimeoutTask != null) {
+            mainHandler.removeCallbacks(scanTimeoutTask);
+            scanTimeoutTask = null;
+        }
+        final Runnable timeout = () -> {
             if (scanning && !connected) {
                 stopScan();
                 if (!manualDisconnect && backgroundAutoConnect) {
@@ -308,7 +314,9 @@ public class BleManager {
                     postState("Không thấy StickS3", false);
                 }
             }
-        }, 12000);
+        };
+        scanTimeoutTask = timeout;
+        mainHandler.postDelayed(timeout, 12000);
     }
 
     private void scheduleAutoReconnect() {
@@ -354,6 +362,10 @@ public class BleManager {
     }
 
     private void stopScan() {
+        if (scanTimeoutTask != null) {
+            mainHandler.removeCallbacks(scanTimeoutTask);
+            scanTimeoutTask = null;
+        }
         if (scanning && scanner != null) {
             try { scanner.stopScan(scanCb); } catch (Exception ignored) {}
         }
@@ -363,8 +375,11 @@ public class BleManager {
     private final ScanCallback scanCb = new ScanCallback() {
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
+            if (!hasConnectPermission()) return;
             BluetoothDevice dev = result.getDevice();
-            String name = dev.getName();
+            if (dev == null) return;
+            String name = null;
+            try { name = dev.getName(); } catch (Throwable ignored) {}
             boolean matchUuid = false;
             if (result.getScanRecord() != null && result.getScanRecord().getServiceUuids() != null) {
                 for (ParcelUuid pu : result.getScanRecord().getServiceUuids()) {
@@ -374,17 +389,24 @@ public class BleManager {
             if (matchUuid || TARGET_NAME.equals(name)) {
                 stopScan();
                 postState("Đang kết nối StickS3...", false);
-                String addr = dev.getAddress();
-                if (addr != null && BluetoothAdapter.checkBluetoothAddress(addr)) {
-                    lastDeviceMac = addr;
-                    prefs.edit().putString(KEY_LAST_S3_MAC, addr).apply();
-                }
+                try {
+                    String addr = dev.getAddress();
+                    if (addr != null && BluetoothAdapter.checkBluetoothAddress(addr)) {
+                        lastDeviceMac = addr;
+                        prefs.edit().putString(KEY_LAST_S3_MAC, addr).apply();
+                    }
+                } catch (Throwable ignored) {}
                 closePassiveGatt();
                 if (gatt != null) {
-                    try { gatt.close(); } catch (Exception ignored) {}
+                    try { gatt.close(); } catch (Throwable ignored) {}
+                    gatt = null;
                 }
                 passiveConnecting = false;
-                gatt = dev.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE);
+                try {
+                    gatt = dev.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE);
+                } catch (Throwable t) {
+                    postState("Lỗi kết nối BLE", false);
+                }
             }
         }
     };
@@ -393,6 +415,10 @@ public class BleManager {
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                if (gatt != null && gatt != g) {
+                    try { gatt.close(); } catch (Throwable ignored) {}
+                }
+                gatt = g;
                 connected = true;
                 passiveConnecting = false;
                 reconnectAttempts = 0;
@@ -405,8 +431,18 @@ public class BleManager {
                     }
                 } catch (Throwable ignored) {}
                 postState("Đang cấu hình BLE...", true);
-                g.requestMtu(517);
+                try {
+                    if (!g.requestMtu(517)) {
+                        g.discoverServices();
+                    }
+                } catch (Throwable t) {
+                    try { g.discoverServices(); } catch (Throwable ignored) {}
+                }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (gatt != null && gatt != g) {
+                    try { g.close(); } catch (Throwable ignored) {}
+                    return;
+                }
                 connected = false;
                 passiveConnecting = false;
                 rxChar = null;
@@ -434,7 +470,7 @@ public class BleManager {
             if (mtu > 23) {
                 mtuPayload = Math.max(20, Math.min(480, mtu - 4));
             }
-            g.discoverServices();
+            try { g.discoverServices(); } catch (Throwable ignored) {}
         }
 
         @Override
@@ -612,7 +648,9 @@ public class BleManager {
                 mainHandler.post(() -> listener.onVoiceStreaming(0, 0));
             }
         } else if (cmd == 0x11 && audioStream != null && data.length > 1) {
-            audioStream.write(data, 1, data.length - 1);
+            if (audioStream.size() + (data.length - 1) <= MAX_AUDIO_ADPCM_BYTES) {
+                audioStream.write(data, 1, data.length - 1);
+            }
             if (audioExpected > 0) {
                 int pct = Math.min(100, audioStream.size() * 100 / audioExpected);
                 mainHandler.post(() -> listener.onVoiceProgress(pct));
@@ -822,7 +860,7 @@ public class BleManager {
             mode == 1 ? "Đã gửi lệnh Khôi phục sạch lên StickS3!" : "Đã gửi lệnh Fix nhanh lên StickS3!"));
     }
 
-    private static byte[] trimUtf8Bytes(String s, int maxBytes) {
+    static byte[] trimUtf8Bytes(String s, int maxBytes) {
         if (s == null || s.isEmpty() || maxBytes <= 0) return new byte[0];
         byte[] all = s.getBytes(StandardCharsets.UTF_8);
         if (all.length <= maxBytes) return all;

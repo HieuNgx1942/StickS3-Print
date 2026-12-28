@@ -16,7 +16,6 @@ static const char* WP_TMP    = "/wallpaper.tmp";
 static constexpr size_t   MAX_WP_BYTES     = 96 * 1024;
 static const char*        PREFS_NS         = "s3reader";
 static const char*        LINK_PREFS_NS    = "s3link";
-static constexpr size_t   MAX_DOC_BYTES    = 400 * 1024; // 400 KB per essay (layout lives in 8 MB PSRAM!)
 static constexpr size_t   MIN_FREE_BYTES   = 128 * 1024; // Keep headroom to prevent FS wear/corruption
 
 struct DocMeta {
@@ -299,9 +298,9 @@ bool readDoc(const String& name, String& outContent) {
   outContent.reserve(sz + 1);
   char buf[256];
   while (f.available()) {
-    size_t n = f.readBytes(buf, sizeof(buf) - 1);
-    buf[n] = '\0';
-    outContent += buf;
+    size_t n = f.readBytes(buf, sizeof(buf));
+    if (n == 0) break;
+    outContent.concat(buf, (unsigned int)n);
   }
   f.close();
   return true;
@@ -346,7 +345,7 @@ bool writeDoc(const String& name, const String& content) {
   if (!f) {
     return false;
   }
-  size_t written = f.print(content);
+  size_t written = f.write((const uint8_t*)content.c_str(), content.length());
   f.flush();
   f.close();
   bool ok = (written == content.length()) && atomicReplace(TMP_PATH, target.c_str());

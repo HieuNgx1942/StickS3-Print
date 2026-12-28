@@ -1,8 +1,8 @@
 {
-  "hotVersion": 12,
+  "hotVersion": 13,
   "minNativeVersion": 2,
-  "latestNativeVersion": 17,
-  "changelog": "v3.8: Kết nối nền BLE tự động (Foreground Service connectedDevice + autoConnect theo MAC đã lưu), công tắc bật/tắt chạy ngầm và Whitelist pin/ROM nội địa, tích hợp Shizuku can thiệp sâu (Doze/AppOps/Standby Bucket/NetPolicy) để giữ app & AI WebView chạy nền ổn định.",
+  "latestNativeVersion": 18,
+  "changelog": "v3.9: Kiem tra toan bo ma nguon va sua loi nghiem trong: chong vong lap vo han WDT Safe Mode khi co dau $ hoac \\( chua dong trong van ban, chong treo/OOM OfficeConverter voi XML/ZIP/OLE2 loi, sua race dieu khien WebView nen & fallback USB-C khi tu gui AI, chan GATT disconnect cu lam mat ket noi BLE song, ho tro tra loi trac nghiem 1 ky tu va luot moi trung dap an trong gemini_bridge.js, dong bo Shizuku thread-safe.",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

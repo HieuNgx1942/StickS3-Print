@@ -101,6 +101,7 @@ public class StickS3BackgroundService extends Service {
 
         if (ACTION_STOP_BG.equals(action)) {
             core.setBackgroundEnabled(false);
+            core.notifyBgConfigChanged();
             core.getBle().setBackgroundAutoConnect(false);
             if (!core.hasAttachedUi()) {
                 core.getBle().disconnect();

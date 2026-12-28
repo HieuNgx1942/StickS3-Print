@@ -79,6 +79,8 @@ public class ImaAdpcm {
     }
 
     public static DecodedAudio decodeToPcmAndWav(byte[] adpcm, int sampleRate) {
+        if (adpcm == null) adpcm = new byte[0];
+        int sr = (sampleRate > 0) ? sampleRate : 16000;
         int samples = adpcm.length * 2;
         short[] pcm = new short[samples];
         int[] state = new int[]{0, 0};
@@ -109,7 +111,7 @@ public class ImaAdpcm {
 
         int pcmBytes = samples * 2;
         byte[] wav = new byte[44 + pcmBytes];
-        writeHeader(wav, pcmBytes, sampleRate);
+        writeHeader(wav, pcmBytes, sr);
         int out = 44;
         for (int i = 0; i < pcm.length; i++) {
             short s = pcm[i];

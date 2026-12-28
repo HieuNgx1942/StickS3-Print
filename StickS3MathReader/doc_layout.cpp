@@ -64,6 +64,46 @@ static void tokenizeParagraph(const String& line, RunStyle baseStyle, FontLevel 
       continue;
     }
 
+    // Escaped literal dollar sign: \$
+    if (i + 1 < len && s[i] == '\\' && s[i + 1] == '$') {
+      InlineToken tk;
+      tk.kind = TOK_WORD;
+      tk.style = (bold && baseStyle == STYLE_NORMAL) ? STYLE_BOLD : baseStyle;
+      tk.text = "$";
+      tk.width = (int16_t)FontMgr::measureUtf8("$", 1, bodyLvl);
+      tk.ascent = (int16_t)FontMgr::getAscent(bodyLvl);
+      tk.descent = (int16_t)FontMgr::getDescent(bodyLvl);
+      tokens.push_back(std::move(tk));
+      i += 2;
+      continue;
+    }
+
+    // Mid-line display math delimiter: $$...$$
+    if (i + 1 < len && s[i] == '$' && s[i + 1] == '$') {
+      size_t end = i + 2;
+      while (end + 1 < len) {
+        if (s[end] == '\\' && end + 1 < len) { end += 2; continue; }
+        if (s[end] == '$' && s[end + 1] == '$') break;
+        end++;
+      }
+      if (end + 1 < len && end > i + 2 && doc.mathPool.size() < 400) {
+        std::unique_ptr<MathExpr> expr(new MathExpr());
+        MathEngine::parse(s + i + 2, end - (i + 2), *expr);
+        MathEngine::layout(*expr, bodyLvl, false);
+        InlineToken tk;
+        tk.kind = TOK_INLINE_MATH;
+        tk.style = baseStyle;
+        tk.width = expr->width;
+        tk.ascent = expr->ascent;
+        tk.descent = expr->descent;
+        tk.mathIdx = (int32_t)doc.mathPool.size();
+        doc.mathPool.push_back(std::move(expr));
+        tokens.push_back(std::move(tk));
+        i = end + 2;
+        continue;
+      }
+    }
+
     // Inline math: $...$ (but not $$)
     if (s[i] == '$' && (i + 1 >= len || s[i + 1] != '$')) {
       size_t end = i + 1;
@@ -129,12 +169,14 @@ static void tokenizeParagraph(const String& line, RunStyle baseStyle, FontLevel 
       continue;
     }
 
-    // Word chunk (stops at whitespace, $, **, or \()
+    // Word chunk (stops at whitespace, or $, **, \( only after consuming at least 1 char)
     size_t start = i;
     while (i < len && !isWs(s[i])) {
-      if (s[i] == '$') break;
-      if (i + 1 < len && s[i] == '*' && s[i + 1] == '*') break;
-      if (i + 1 < len && s[i] == '\\' && s[i + 1] == '(') break;
+      if (i > start) {
+        if (s[i] == '$') break;
+        if (i + 1 < len && s[i] == '*' && s[i + 1] == '*') break;
+        if (i + 1 < len && s[i] == '\\' && s[i + 1] == '(') break;
+      }
       i++;
     }
     if (i > start) {
