@@ -99,7 +99,7 @@ struct AppSettings {
   uint8_t theme         = THEME_DARK;
   uint8_t brightnessIdx = 3;     // 0..9 -> 10%..100% (default 3 = 40% cool & readable)
   bool    showStatusBar = true;
-  bool    showPet       = true;
+  int16_t tzOffsetMin   = 420;   // Local timezone offset in minutes (default UTC+7)
   String  lastDoc       = "";
   int32_t lastScrollY   = 0;
 };

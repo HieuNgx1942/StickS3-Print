@@ -139,10 +139,10 @@ bool recordClip(M5Canvas& canvas, const ThemeColors& theme) {
     return false;
   }
 
-  int16_t dummy[CHUNK_SAMPLES];
+  // Reuse already-allocated PSRAM pcm buffer during warmup to avoid 2 KB stack array
   bool cancelled = false;
   for (int i = 0; i < WARMUP_CHUNKS; i++) {
-    M5.Mic.record(dummy, CHUNK_SAMPLES, SAMPLE_RATE, false);
+    M5.Mic.record(pcm, CHUNK_SAMPLES, SAMPLE_RATE, false);
     while (M5.Mic.isRecording()) {
       M5.update();
       if (M5.BtnB.wasClicked()) { cancelled = true; break; }

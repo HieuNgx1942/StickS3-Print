@@ -85,7 +85,6 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private static final String KEY_VOICE_ROUTE   = "voice_route";
     private static final String KEY_KEEP_SCREEN   = "keep_screen";
     private static final String KEY_AI_SITE       = "ai_site";
-    private static final String KEY_SHOW_PET      = "show_pet";
 
     private static final int MAX_DOC_BYTES = 395000;
 
@@ -157,8 +156,6 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private int voiceRoute = 0;
     private int aiSite = 0;
     private boolean keepScreenOn = true;
-    private boolean showPetOnS3 = true;
-    private Switch swShowPet;
     private String lastRecognizedQuery = "";
     private volatile boolean voiceStreamingActive = false;
     private final AtomicBoolean partialSttBusy = new AtomicBoolean(false);
@@ -222,7 +219,6 @@ public class MainActivity extends Activity implements BleManager.Listener {
         voiceRoute = prefs.getInt(KEY_VOICE_ROUTE, 0);
         aiSite = prefs.getInt(KEY_AI_SITE, 0);
         keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN, true);
-        showPetOnS3 = prefs.getBoolean(KEY_SHOW_PET, true);
 
         hotUpdater = new HotUpdater(this);
         hotConfig = hotUpdater.loadConfig();
@@ -296,8 +292,21 @@ public class MainActivity extends Activity implements BleManager.Listener {
         releaseWakeLock();
         stopAudio();
         if (remoteBridge != null) remoteBridge.stop();
+        if (usbProgressDialog != null) {
+            try { usbProgressDialog.dismiss(); } catch (Exception ignored) {}
+            usbProgressDialog = null;
+        }
         if (ble != null) ble.disconnect();
         if (usbHelper != null) usbHelper.close();
+        if (webView != null) {
+            try {
+                ViewGroup p = (ViewGroup) webView.getParent();
+                if (p != null) p.removeView(webView);
+                webView.destroy();
+            } catch (Exception ignored) {}
+            webView = null;
+        }
+        mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
@@ -898,27 +907,13 @@ public class MainActivity extends Activity implements BleManager.Listener {
         c1.addView(GlassUi.settingRow(this, "Xử lý mic S3", spVoiceRoute));
         col.addView(c1);
 
-        // Card 1b: Màn hình chờ & Ảnh nền S3
-        col.addView(GlassUi.sectionLabel(this, "Màn hình chờ S3"));
+        // Card 1b: Màn hình chờ & AOD (ảnh nền S3)
+        col.addView(GlassUi.sectionLabel(this, "Màn hình chờ & AOD"));
         LinearLayout cWp = GlassUi.card(this, null);
-        swShowPet = GlassUi.glassSwitch(this, "Hiện Chibi Pet", showPetOnS3);
-        swShowPet.setOnCheckedChangeListener((b, ch) -> {
-            showPetOnS3 = ch;
-            prefs.edit().putBoolean(KEY_SHOW_PET, ch).apply();
-            if (ble != null && ble.isConnected()) {
-                ble.setPetEnabledOnS3(ch);
-                toast(ch ? "Chibi Pet: Bật" : "Chibi Pet: Tắt");
-            } else if (usbHelper != null && usbHelper.hasConnectedStickS3()) {
-                usbHelper.setPetEnabledOverUsb(ch, new UsbStickS3.Callback() {
-                    @Override public void onProgress(String msg) {}
-                    @Override public void onDone(boolean ok, String summary, String log) { toast(summary); }
-                });
-            }
-        });
-        cWp.addView(swShowPet);
-        cWp.addView(GlassUi.divider(this));
+        cWp.addView(GlassUi.text(this, "Ảnh nền cho màn hình chờ của StickS3 (tự cắt ngang hoặc dọc).", 11.5f, GlassUi.C_MUTED, false));
         LinearLayout wpRow = new LinearLayout(this);
         wpRow.setOrientation(LinearLayout.HORIZONTAL);
+        wpRow.setPadding(0, dp(10), 0, 0);
         wpRow.addView(GlassUi.primaryBtn(this, "Chọn ảnh nền", GlassIcons.Kind.IMAGE, () -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1234,10 +1229,10 @@ public class MainActivity extends Activity implements BleManager.Listener {
         String usedKb = String.format(Locale.ROOT, "%.1f", usedBytes / 1024.0);
         if (totalBytes > 0) {
             int pct = (int) Math.min(100, (usedBytes * 100L) / Math.max(1L, totalBytes));
-            tvS3Storage.setText(via + ": " + usedKb + " / " + (totalBytes / 1024) + " KB (" + pct + "%) • " + lastS3Docs.size() + " tệp");
+            tvS3Storage.setText(via + ": " + usedKb + " / " + (totalBytes / 1024) + " KB (" + pct + "%) • " + lastS3Docs.size() + " tệp • tự xoá 24h");
             if (s3StorageBar != null) s3StorageBar.setProgress(pct);
         } else {
-            tvS3Storage.setText(via + ": " + lastS3Docs.size() + " tệp (~" + usedKb + " KB)");
+            tvS3Storage.setText(via + ": " + lastS3Docs.size() + " tệp (~" + usedKb + " KB) • tự xoá 24h");
             if (s3StorageBar != null) s3StorageBar.setProgress(lastS3Docs.isEmpty() ? 0 : 25);
         }
         tvS3Storage.setTextColor(lastS3Docs.isEmpty() ? GlassUi.C_MUTED : GlassUi.C_OK);
@@ -1541,7 +1536,11 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 }
                 etPasteTitle.setText("AI");
                 etPasteBody.setText(text);
-                pushToStickS3("AI", text, saveWebToFlash);
+                String outTitle = "AI";
+                if (saveWebToFlash) {
+                    outTitle = "AI_" + new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date());
+                }
+                pushToStickS3(outTitle, text, saveWebToFlash);
             } catch (Exception e) {
                 tvWebInfo.setText("Lỗi đọc: " + e.getMessage());
             }

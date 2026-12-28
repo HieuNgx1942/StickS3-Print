@@ -395,7 +395,7 @@ static bool parseRange(const String& raw, float& a, float& b) {
   if (sep < 0) return false;
   float v1 = s.substring(0, sep).toFloat();
   float v2 = s.substring(sep + sepLen).toFloat();
-  if (v2 <= v1) return false;
+  if (!isfinite(v1) || !isfinite(v2) || v2 <= v1 || (v2 - v1) > 1e6f) return false;
   a = v1;
   b = v2;
   return true;
@@ -539,7 +539,7 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
           if (cl < 0) break;
           String pair = pts.substring(op + 1, cl);
           int cm = pair.indexOf(',');
-          if (cm > 0) {
+          if (cm > 0 && out.points.size() < 64) {
             PlotPoint pp;
             pp.x = pair.substring(0, cm).toFloat();
             pp.y = pair.substring(cm + 1).toFloat();
@@ -553,19 +553,19 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
     } else if (out.kind == DIAG_BBT) {
       if (lower.startsWith("x:") || lower.startsWith("x|")) {
         auto parts = splitPipe(line.substring(2));
-        for (auto& pt : parts) out.bbtX.push_back(normalizeBbtToken(pt));
+        for (auto& pt : parts) if (out.bbtX.size() < 32) out.bbtX.push_back(normalizeBbtToken(pt));
       } else if (lower.startsWith("y':") || lower.startsWith("f':") ||
                  lower.startsWith("y'|") || lower.startsWith("f'|")) {
         int sep = line.indexOf(':');
         if (sep < 0) sep = line.indexOf('|');
         auto parts = splitPipe(line.substring(sep + 1));
-        for (auto& pt : parts) out.bbtDY.push_back(normalizeBbtToken(pt));
+        for (auto& pt : parts) if (out.bbtDY.size() < 32) out.bbtDY.push_back(normalizeBbtToken(pt));
       } else if (lower.startsWith("y:") || lower.startsWith("f:") ||
                  lower.startsWith("y|") || lower.startsWith("f|")) {
         int sep = line.indexOf(':');
         if (sep < 0) sep = line.indexOf('|');
         auto parts = splitPipe(line.substring(sep + 1));
-        for (auto& pt : parts) out.bbtY.push_back(normalizeBbtToken(pt));
+        for (auto& pt : parts) if (out.bbtY.size() < 32) out.bbtY.push_back(normalizeBbtToken(pt));
       }
     } else if (out.kind == DIAG_CHART) {
       if (lower.startsWith("type:")) {
@@ -582,7 +582,7 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
           tok.trim();
           int eq = tok.indexOf('=');
           if (eq < 0) eq = tok.indexOf(':');
-          if (eq > 0) {
+          if (eq > 0 && out.items.size() < 32) {
             ChartItem it;
             it.label = tok.substring(0, eq); it.label.trim();
             it.value = tok.substring(eq + 1).toFloat();
@@ -591,7 +591,7 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
         }
       } else {
         int eq = line.indexOf('=');
-        if (eq > 0) {
+        if (eq > 0 && out.items.size() < 32) {
           ChartItem it;
           it.label = line.substring(0, eq); it.label.trim();
           it.value = line.substring(eq + 1).toFloat();
@@ -613,7 +613,7 @@ bool parse(const String& lang, const String& body, int maxW, DiagramBox& out) {
           String tok = (cm < 0) ? raw.substring(li) : raw.substring(li, cm);
           li = (cm < 0) ? raw.length() : cm + 1;
           tok.trim();
-          if (tok.length() > 0) out.labels.push_back(tok);
+          if (tok.length() > 0 && out.labels.size() < 32) out.labels.push_back(tok);
         }
       }
     }
@@ -712,7 +712,7 @@ static void drawPlot(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, co
 
   float xSpan = b.xMax - b.xMin;
   float ySpan = b.yMax - b.yMin;
-  if (xSpan <= 1e-5f || ySpan <= 1e-5f) return;
+  if (!isfinite(xSpan) || !isfinite(ySpan) || xSpan <= 1e-5f || ySpan <= 1e-5f) return;
 
   auto mapXf = [&](float xv) -> float {
     return (float)px0 + (xv - b.xMin) * (float)pw / xSpan;
@@ -771,7 +771,7 @@ static void drawPlot(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, co
     for (int32_t ax : vAsyms) {
       if (abs(ax - sx) < 6) return;
     }
-    vAsyms.push_back(sx);
+    if (vAsyms.size() < 16) vAsyms.push_back(sx);
     drawDashedLine(cv, sx, py0, sx, py0 + ph, th.mathDim);
   };
 
@@ -1047,10 +1047,14 @@ static void drawChart(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, c
 
   float maxV = 0.001f;
   float sumV = 0.0f;
-  for (const auto& it : b.items) {
-    if (it.value > maxV) maxV = it.value;
-    if (it.value > 0) sumV += it.value;
+  for (size_t i = 0; i < n; i++) {
+    float v = b.items[i].value;
+    if (!isfinite(v)) continue;
+    if (v > maxV) maxV = v;
+    if (v > 0.0f) sumV += v;
   }
+  if (!isfinite(maxV) || maxV <= 0.0f) maxV = 1.0f;
+  if (!isfinite(sumV)) sumV = 0.0f;
   static const uint32_t palette[6] = { 0x5CC8FF, 0x22C55E, 0xF59E0B, 0xA78BFA, 0xF472B6, 0x94A3B8 };
 
   if (b.chartType == "pie" && sumV > 0.0f) {
@@ -1059,8 +1063,10 @@ static void drawChart(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, c
     int32_t cy = topY + ph / 2 + 2;
     float angle = -PI_VAL / 2.0f;
     for (size_t i = 0; i < n; i++) {
-      float sweep = (b.items[i].value > 0 ? b.items[i].value : 0.0f) * 2.0f * PI_VAL / sumV;
-      int steps = std::max(4, (int)(sweep * 20));
+      float rawV = b.items[i].value;
+      float val = (isfinite(rawV) && rawV > 0.0f) ? rawV : 0.0f;
+      float sweep = val * 2.0f * PI_VAL / sumV;
+      int steps = std::clamp<int>((int)(sweep * 20), 4, 160);
       uint32_t col = palette[i % 6];
       for (int k = 0; k < steps; k++) {
         float a0 = angle + sweep * k / steps;
@@ -1076,7 +1082,7 @@ static void drawChart(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, c
       if (ly < y + b.height - 4) {
         cv.fillRect(lx, ly - 7, 6, 6, col);
         char lbuf[28];
-        snprintf(lbuf, sizeof(lbuf), "%s %.0f%%", b.items[i].label.c_str(), b.items[i].value * 100.0f / sumV);
+        snprintf(lbuf, sizeof(lbuf), "%s %.0f%%", b.items[i].label.c_str(), val * 100.0f / sumV);
         FontMgr::drawUtf8Px(cv, lbuf, lx + 9, ly, th.fg, 10);
       }
     }
@@ -1090,13 +1096,15 @@ static void drawChart(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, c
   if (b.chartType == "line") {
     int32_t prevX = 0, prevY = 0;
     for (size_t i = 0; i < n; i++) {
+      float rawV = b.items[i].value;
+      float val = isfinite(rawV) ? rawV : 0.0f;
       int32_t cx = px0 + (n == 1 ? pw / 2 : (int32_t)(pw * (i + 0.5f) / n));
-      int32_t cy = botY - (int32_t)((b.items[i].value / maxV) * (ph - 10));
+      int32_t cy = botY - (int32_t)((val / maxV) * (ph - 10));
       cy = std::clamp<int32_t>(cy, topY + 2, botY);
       if (i > 0) cv.drawLine(prevX, prevY, cx, cy, th.accent);
       cv.fillCircle(cx, cy, 2, th.bold);
       char vb[16];
-      snprintf(vb, sizeof(vb), "%g", b.items[i].value);
+      snprintf(vb, sizeof(vb), "%g", val);
       int vw = FontMgr::measureUtf8Px(vb, 10);
       FontMgr::drawUtf8Px(cv, vb, cx - vw / 2, cy - 5, th.math, 10);
       int lw = FontMgr::measureUtf8Px(b.items[i].label.c_str(), 10);
@@ -1111,12 +1119,14 @@ static void drawChart(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, c
   int32_t slotW = pw / (int32_t)n;
   int32_t barW = std::clamp<int32_t>(slotW - 8, 8, 28);
   for (size_t i = 0; i < n; i++) {
-    int32_t bh = std::max<int32_t>(2, (int32_t)((std::max(0.0f, b.items[i].value) / maxV) * (ph - 12)));
+    float rawV = b.items[i].value;
+    float val = (isfinite(rawV) && rawV > 0.0f) ? rawV : 0.0f;
+    int32_t bh = std::max<int32_t>(2, (int32_t)((val / maxV) * (ph - 12)));
     int32_t bx = px0 + (int32_t)i * slotW + (slotW - barW) / 2;
     int32_t by = botY - bh;
     cv.fillRoundRect(bx, by, barW, bh, 2, palette[i % 6]);
     char vb[16];
-    snprintf(vb, sizeof(vb), "%g", b.items[i].value);
+    snprintf(vb, sizeof(vb), "%g", isfinite(rawV) ? rawV : 0.0f);
     int vw = FontMgr::measureUtf8Px(vb, 10);
     FontMgr::drawUtf8Px(cv, vb, bx + (barW - vw) / 2, by - 3, th.bold, 10);
     int lw = FontMgr::measureUtf8Px(b.items[i].label.c_str(), 10);

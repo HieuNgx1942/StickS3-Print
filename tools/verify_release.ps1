@@ -9,6 +9,24 @@ function Assert-True($cond, $msg) {
   Write-Output "  [OK] $msg"
 }
 
+# Returns the brace-balanced body of the first function whose signature matches $sigRegex
+function Get-FuncBody([string]$text, [string]$sigRegex) {
+  $m = [regex]::Match($text, $sigRegex)
+  if (-not $m.Success) { return $null }
+  $start = $text.IndexOf('{', $m.Index + $m.Length)
+  if ($start -lt 0) { return $null }
+  $depth = 0
+  for ($i = $start; $i -lt $text.Length; $i++) {
+    $ch = $text[$i]
+    if ($ch -eq '{') { $depth++ }
+    elseif ($ch -eq '}') {
+      $depth--
+      if ($depth -eq 0) { return $text.Substring($start, $i - $start + 1) }
+    }
+  }
+  return $null
+}
+
 Write-Output "=== [1/4] Static Anti-Bootloop & Regression Checks ==="
 
 # 1. math_engine.cpp bounds checks
@@ -24,11 +42,40 @@ Assert-True ($ui -notmatch 'M5\.BtnPWR') "ui_app.cpp never binds app logic to M5
 
 # 3. doc_layout.cpp yields to watchdog
 $dl = Get-Content "$root\StickS3MathReader\doc_layout.cpp" -Raw
-Assert-True ($dl -match 'yield\(\);') "doc_layout.cpp yields to FreeRTOS watchdog during layout"
+Assert-True ($dl -match 'delay\(1\);|yield\(\);') "doc_layout.cpp yields to FreeRTOS watchdog during layout"
 
 # 4. StickS3MathReader.ino output_power = false
 $ino = Get-Content "$root\StickS3MathReader\StickS3MathReader.ino" -Raw
 Assert-True ($ino -match 'cfg\.output_power\s*=\s*false') "StickS3MathReader.ino keeps cfg.output_power = false"
+Assert-True ($ino -match 'heap_caps_malloc_extmem_enable\s*\(') "StickS3MathReader.ino routes large mallocs to PSRAM (heap_caps_malloc_extmem_enable)"
+Assert-True ($ino -match 'cfg\.internal_rtc\s*=\s*true') "StickS3MathReader.ino enables RX8130 hardware RTC (cfg.internal_rtc = true)"
+
+# 4b. v3.6 PSRAM canvas + 24h auto-purge
+Assert-True ($ui -match 'g_canvas\.setPsram\(true\)') "ui_app.cpp allocates g_canvas in PSRAM"
+$stor = Get-Content "$root\StickS3MathReader\storage.cpp" -Raw
+Assert-True ($stor -match 'purgeExpiredDocs') "storage.cpp implements purgeExpiredDocs (24h auto-purge)"
+Assert-True ($ui -match 'purgeExpiredDocs') "ui_app.cpp calls purgeExpiredDocs"
+
+# 4c. ble_link.cpp never free(g_rxBuf) inside a critical section
+$bl = Get-Content "$root\StickS3MathReader\ble_link.cpp" -Raw
+$critFree = $false
+foreach ($cm in [regex]::Matches($bl, 'portENTER_CRITICAL\s*\([^)]*\)([\s\S]*?)portEXIT_CRITICAL')) {
+  if ($cm.Groups[1].Value -match 'free\s*\(\s*g_rxBuf\s*\)') { $critFree = $true }
+}
+Assert-True (-not $critFree) "ble_link.cpp never calls free(g_rxBuf) inside portENTER_CRITICAL"
+
+# 4d. DocLayout::build() yields with delay(1)
+$buildBody = Get-FuncBody $dl 'void\s+(DocLayout::)?build\s*\(\s*const\s+String&\s*docName'
+Assert-True ($buildBody -ne $null) "doc_layout.cpp defines DocLayout::build()"
+Assert-True ($buildBody -match 'delay\(1\)') "doc_layout.cpp DocLayout::build() calls delay(1) to feed watchdog"
+
+# 4e. Zero Chibi Pet symbols in firmware & Android sources
+$petPat = 'renderChibiPet|stepPetMovement|swShowPet|setPetEnabledOnS3|setPetEnabledOverUsb'
+$petFiles = @(Get-ChildItem "$root\StickS3MathReader" -Include *.cpp,*.h,*.ino -Recurse -File) +
+            @(Get-ChildItem "$root\AndroidApp\src" -Include *.java -Recurse -File)
+$petHits = @($petFiles | Select-String -Pattern $petPat)
+foreach ($h in $petHits) { Write-Output "    pet symbol: $($h.Filename):$($h.LineNumber)" }
+Assert-True ($petHits.Count -eq 0) "Zero Chibi Pet symbols in firmware and Android sources"
 
 # 5. RemoteDebugBridge + MainActivity UI-thread safety
 $rdb = Get-Content "$root\AndroidApp\src\com\sticks3\companion\RemoteDebugBridge.java" -Raw
@@ -70,10 +117,17 @@ $axml = Get-Content "$root\AndroidApp\AndroidManifest.xml" -Raw
 $hotJava = Get-Content "$root\AndroidApp\src\com\sticks3\companion\HotUpdater.java" -Raw
 Assert-True ($axml -match "android:versionCode=`"$($manifestJson.latestNativeVersion)`"") "AndroidManifest versionCode matches manifest.json ($($manifestJson.latestNativeVersion))"
 Assert-True ($hotJava -match "NATIVE_VERSION_CODE = $($manifestJson.latestNativeVersion);") "HotUpdater NATIVE_VERSION_CODE matches manifest.json ($($manifestJson.latestNativeVersion))"
+$axmlVer = [regex]::Match($axml, 'android:versionName="([^"]+)"').Groups[1].Value
+Assert-True ($axmlVer -ne '') "AndroidManifest declares versionName ($axmlVer)"
+Assert-True ($hotJava -match "NATIVE_VERSION_NAME = `"$([regex]::Escape($axmlVer))`";") "HotUpdater NATIVE_VERSION_NAME matches AndroidManifest ($axmlVer)"
 
 Write-Output "=== [2/4] Compile StickS3 Firmware ==="
 & "$root\.tools\arduino-cli\arduino-cli.exe" --config-file "$root\.tools\arduino-cli.yaml" compile --fqbn m5stack:esp32:m5stack_sticks3 --output-dir "$root\build_out" "$root\StickS3MathReader"
 if ($LASTEXITCODE -ne 0) { Write-Error "Firmware compile failed!"; exit $LASTEXITCODE }
+# Remove stale *_flashed.bin (esptool v5.3.0 fast-reflash bug reuses them and skips real writes)
+$stale = @(Get-ChildItem "$root\build_out" -Filter '*_flashed.bin' -File -ErrorAction SilentlyContinue)
+foreach ($sf in $stale) { Remove-Item $sf.FullName -Force; Write-Output "  removed stale $($sf.Name)" }
+Assert-True (@(Get-ChildItem "$root\build_out" -Filter '*_flashed.bin' -File -ErrorAction SilentlyContinue).Count -eq 0) "No stale *_flashed.bin left in build_out"
 
 Write-Output "=== [3/4] Build & Sign Android APK ==="
 powershell -NoProfile -ExecutionPolicy Bypass -File "$root\AndroidApp\build_apk.ps1"
@@ -93,4 +147,4 @@ foreach ($dest in @("$root\ota", "$root\docs")) {
   Copy-Item "$root\AndroidApp\assets\hot\config.json" "$dest\config.json" -Force
   Copy-Item "$root\AndroidApp\assets\hot\gemini_bridge.js" "$dest\gemini_bridge.js" -Force
 }
-Write-Output "ALL RELEASE CHECKS PASSED (v3.5 / code $($manifestJson.latestNativeVersion) / hot v$($manifestJson.hotVersion))!"
+Write-Output "ALL RELEASE CHECKS PASSED (v$($axmlVer) / code $($manifestJson.latestNativeVersion) / hot v$($manifestJson.hotVersion))!"

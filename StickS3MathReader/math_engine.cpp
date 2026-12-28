@@ -235,6 +235,7 @@ private:
 
   int32_t makeText(const String& txt, bool upright, bool opGap) {
     int32_t id = _expr.addNode(MN_TEXT);
+    if (id < 0) return -1;
     _expr.nodes[id].text = txt;
     _expr.nodes[id].upright = upright;
     _expr.nodes[id].operatorGap = opGap;
@@ -243,6 +244,7 @@ private:
 
   int32_t makeSpace(int px) {
     int32_t id = _expr.addNode(MN_SPACE);
+    if (id < 0) return -1;
     _expr.nodes[id].width = (int16_t)px;
     return id;
   }
@@ -279,7 +281,7 @@ private:
     else if (envName == "array" || envName == "tabular") mk = MAT_ARRAY;
 
     // Consume optional column specification for array/tabular (e.g. {c|cc||c})
-    std::vector<uint8_t> colSeps;
+    std::vector<uint8_t, MathPsramAllocator<uint8_t>> colSeps;
     if (mk == MAT_ARRAY) {
       skipSpaces();
       if (!eof() && peek() == '{') {
@@ -295,7 +297,7 @@ private:
               sepBefore = 1;
             }
           } else if (sc == 'l' || sc == 'c' || sc == 'r' || sc == 'p' || sc == 'm') {
-            colSeps.push_back(sepBefore);
+            if (colSeps.size() < 24) colSeps.push_back(sepBefore);
             sepBefore = 0;
           }
         }
@@ -306,20 +308,20 @@ private:
     String endTag = "\\end{" + envName + "}";
     std::vector<std::vector<int32_t>> grid;
     std::vector<int32_t> curRow;
-    std::vector<bool> rowHlines;
-    rowHlines.push_back(false);
+    std::vector<uint8_t, MathPsramAllocator<uint8_t>> rowHlines;
+    rowHlines.push_back(0);
 
-    while (!eof()) {
+    while (!eof() && _expr.nodes.size() < MAX_MATH_NODES && grid.size() < 48) {
       skipSpaces();
       // Consume \hline and \cline{...} cleanly before each cell/row
       while (startsWith("\\hline") || startsWith("\\cline")) {
         if (startsWith("\\hline")) {
           _pos += 6;
-          if (!rowHlines.empty()) rowHlines.back() = true;
+          if (!rowHlines.empty()) rowHlines.back() = 1;
         } else {
           _pos += 6;
           (void)readRawGroup();
-          if (!rowHlines.empty()) rowHlines.back() = true;
+          if (!rowHlines.empty()) rowHlines.back() = 1;
         }
         skipSpaces();
       }
@@ -328,7 +330,7 @@ private:
         break;
       }
       int32_t cell = parseRow("&", endTag.c_str(), depth + 1, true);
-      curRow.push_back(cell);
+      if (curRow.size() < 24 && cell >= 0) curRow.push_back(cell);
 
       skipSpaces();
       if (startsWith(endTag.c_str())) {
@@ -340,16 +342,16 @@ private:
         _pos += 2;
         grid.push_back(std::move(curRow));
         curRow.clear();
-        rowHlines.push_back(false);
+        rowHlines.push_back(0);
       } else if (startsWith("\\hline") || startsWith("\\cline")) {
         continue;
       } else {
         break;
       }
     }
-    if (!curRow.empty()) {
+    if (!curRow.empty() && grid.size() < 48) {
       grid.push_back(std::move(curRow));
-      if (rowHlines.size() <= grid.size()) rowHlines.push_back(false);
+      if (rowHlines.size() <= grid.size()) rowHlines.push_back(0);
     }
 
     uint16_t maxCols = 0;
@@ -358,6 +360,7 @@ private:
     }
 
     int32_t matId = _expr.addNode(MN_MATRIX);
+    if (matId < 0) return -1;
     _expr.nodes[matId].subKind = (uint8_t)mk;
     _expr.nodes[matId].rows = (uint16_t)grid.size();
     _expr.nodes[matId].cols = maxCols;
@@ -412,6 +415,7 @@ private:
         int32_t numId = parseSubOrGroup(depth + 1);
         int32_t denId = parseSubOrGroup(depth + 1);
         int32_t fId = _expr.addNode(MN_FRAC);
+        if (fId < 0) return -1;
         _expr.nodes[fId].subKind = (cmd == "dfrac") ? 1 : (cmd == "tfrac" ? 2 : 0);
         _expr.nodes[fId].children.push_back(numId);
         _expr.nodes[fId].children.push_back(denId);
@@ -423,6 +427,7 @@ private:
         int32_t nId = parseSubOrGroup(depth + 1);
         int32_t kId = parseSubOrGroup(depth + 1);
         int32_t bId = _expr.addNode(MN_BINOM);
+        if (bId < 0) return -1;
         _expr.nodes[bId].children.push_back(nId);
         _expr.nodes[bId].children.push_back(kId);
         return bId;
@@ -438,6 +443,7 @@ private:
         }
         int32_t radId = parseSubOrGroup(depth + 1);
         int32_t sId = _expr.addNode(MN_SQRT);
+        if (sId < 0) return -1;
         _expr.nodes[sId].children.push_back(radId);
         if (idxId >= 0) _expr.nodes[sId].children.push_back(idxId);
         return sId;
@@ -453,6 +459,7 @@ private:
           rd = parseDelimToken();
         }
         int32_t dId = _expr.addNode(MN_DELIM);
+        if (dId < 0) return -1;
         _expr.nodes[dId].leftDelim = ld;
         _expr.nodes[dId].rightDelim = rd;
         _expr.nodes[dId].children.push_back(innerId);
@@ -462,6 +469,7 @@ private:
       // Big operators
       if (cmd == "sum" || cmd == "prod" || cmd == "int" || cmd == "lim") {
         int32_t opId = _expr.addNode(MN_BIGOP);
+        if (opId < 0) return -1;
         if (cmd == "sum") _expr.nodes[opId].subKind = BO_SUM;
         else if (cmd == "prod") _expr.nodes[opId].subKind = BO_PROD;
         else if (cmd == "int") _expr.nodes[opId].subKind = BO_INT;
@@ -475,6 +483,7 @@ private:
           cmd == "widehat" || cmd == "overrightarrow" || cmd == "tilde" || cmd == "widetilde" || cmd == "ddot") {
         int32_t innerId = parseSubOrGroup(depth + 1);
         int32_t aId = _expr.addNode(MN_ACCENT);
+        if (aId < 0) return -1;
         if (cmd == "overline")             _expr.nodes[aId].subKind = ACC_OVERLINE;
         else if (cmd == "underline")       _expr.nodes[aId].subKind = ACC_UNDERLINE;
         else if (cmd == "vec")             _expr.nodes[aId].subKind = ACC_VEC;
@@ -493,6 +502,7 @@ private:
       if (cmd == "boxed" || cmd == "fbox") {
         int32_t innerId = parseSubOrGroup(depth + 1);
         int32_t bxId = _expr.addNode(MN_BOXED);
+        if (bxId < 0) return -1;
         _expr.nodes[bxId].children.push_back(innerId);
         return bxId;
       }
@@ -502,6 +512,7 @@ private:
         int32_t labelId = parseSubOrGroup(depth + 1);
         int32_t baseId = parseSubOrGroup(depth + 1);
         int32_t ouId = _expr.addNode(MN_OVERUNDER);
+        if (ouId < 0) return -1;
         _expr.nodes[ouId].a = baseId;
         if (cmd == "overset") _expr.nodes[ouId].c = labelId;
         else                  _expr.nodes[ouId].b = labelId;
@@ -616,13 +627,14 @@ private:
     if (sub < 0 && sup < 0) return base;
 
     // Attach limits directly onto MN_BIGOP!
-    if (_expr.nodes[base].kind == MN_BIGOP) {
+    if (validNode(_expr, base) && _expr.nodes[base].kind == MN_BIGOP) {
       _expr.nodes[base].b = sub;
       _expr.nodes[base].c = sup;
       return base;
     }
 
     int32_t ssId = _expr.addNode(MN_SUPSUB);
+    if (ssId < 0) return base;
     _expr.nodes[ssId].a = base;
     _expr.nodes[ssId].b = sub;
     _expr.nodes[ssId].c = sup;
@@ -631,9 +643,9 @@ private:
 
   int32_t parseRow(const char* stop1, const char* stop2, int depth, bool stopMatrixSep = false) {
     int32_t rowId = _expr.addNode(MN_ROW);
-    if (depth >= MAX_PARSE_DEPTH) return rowId;
+    if (rowId < 0 || depth >= MAX_PARSE_DEPTH) return rowId;
 
-    while (!eof()) {
+    while (!eof() && _expr.nodes.size() < MAX_MATH_NODES) {
       skipSpaces();
       if (eof()) break;
 
@@ -706,6 +718,7 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
       // Copy size because children don't reallocate nodes during layout
       for (size_t i = 0; i < n.children.size(); i++) {
         int32_t cid = n.children[i];
+        if (!validNode(expr, cid)) continue;
         layoutNode(expr, cid, lvl, display);
         const MathNode& c = expr.nodes[cid];
         w += c.width;
@@ -1543,7 +1556,7 @@ bool parse(const char* src, size_t len, MathExpr& expr) {
 void layout(MathExpr& expr, FontLevel baseLevel, bool displayMode) {
   expr.baseLevel = baseLevel;
   expr.displayMode = displayMode;
-  if (expr.root < 0) {
+  if (!validNode(expr, expr.root)) {
     expr.width = expr.ascent = expr.descent = 0;
     return;
   }
@@ -1556,7 +1569,7 @@ void layout(MathExpr& expr, FontLevel baseLevel, bool displayMode) {
 
 void draw(M5Canvas& canvas, const MathExpr& expr, int32_t x, int32_t baselineY,
           uint32_t fgColor, uint32_t dimColor) {
-  if (expr.root < 0) return;
+  if (!validNode(expr, expr.root)) return;
   drawNode(canvas, expr, expr.root, x, baselineY, fgColor, dimColor);
 }
 

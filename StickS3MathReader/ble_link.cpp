@@ -25,7 +25,7 @@ static BLECharacteristic* g_rxChar  = nullptr;
 static bool          g_inited         = false;
 static bool          g_enabled        = false;
 static volatile bool g_connected      = false;
-static uint32_t      g_disconnectedMs = 0;
+static volatile uint32_t g_disconnectedMs = 0;
 
 static TextReceivedCallback g_textCb      = nullptr;
 static RemoteMicCallback    g_remoteMicCb = nullptr;
@@ -37,7 +37,7 @@ static ListDocsCallback     g_listDocsCb  = nullptr;
 static ListDocsCallback     g_clearDocsCb = nullptr;
 static WallpaperCallback    g_wpCb        = nullptr;
 static ListDocsCallback     g_clearWpCb   = nullptr;
-static PetToggleCallback    g_petCb       = nullptr;
+static TimeSyncCallback     g_timeSyncCb  = nullptr;
 
 // Pending events consumed safely on main loop (never touch Display/LittleFS inside BLE callback!)
 static volatile bool g_rxDone         = false;
@@ -51,8 +51,9 @@ static volatile uint8_t g_fixMode     = 0;
 static volatile bool g_listDocsReq    = false;
 static volatile bool g_clearDocsReq   = false;
 static volatile bool g_clearWpReq     = false;
-static volatile bool g_petReq         = false;
-static volatile bool g_petVal         = true;
+static volatile bool g_timeSyncReq    = false;
+static int64_t       g_timeSyncEpoch  = 0;
+static int16_t       g_timeSyncTz     = 420;
 
 // Thread-safe 8-slot ring queue for rapid OPEN/DEL BLE commands
 struct DocOp {
@@ -115,6 +116,9 @@ static uint16_t readLE16(const uint8_t* p) {
 static uint32_t readLE32(const uint8_t* p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
+static uint64_t readLE64(const uint8_t* p) {
+  return (uint64_t)readLE32(p) | ((uint64_t)readLE32(p + 4) << 32);
+}
 static void writeLE16(uint8_t* p, uint16_t v) {
   p[0] = (uint8_t)(v & 0xFF);
   p[1] = (uint8_t)((v >> 8) & 0xFF);
@@ -132,9 +136,21 @@ class ServerCB : public BLEServerCallbacks {
     g_needReAdv = false;
   }
   void onDisconnect(BLEServer*) override {
-    g_connected = false;
     g_disconnectedMs = millis();
+    g_connected = false;
     if (g_enabled) g_needReAdv = true;
+    // Free any aborted partial RX buffer immediately; keep completed buffer (g_rxDone) for tick()
+    uint8_t* oldBuf = nullptr;
+    portENTER_CRITICAL(&g_mux);
+    if (!g_rxDone && g_rxBuf) {
+      oldBuf = g_rxBuf;
+      g_rxBuf = nullptr;
+      g_rxTotal = 0;
+      g_rxGot = 0;
+      g_rxIsWallpaper = false;
+    }
+    portEXIT_CRITICAL(&g_mux);
+    if (oldBuf) free(oldBuf);
   }
 };
 
@@ -158,27 +174,29 @@ class RxCB : public BLECharacteristicCallbacks {
       uint8_t* newBuf = (uint8_t*)ps_malloc(totalLen + 1);
       if (!newBuf) return;
 
+      uint8_t* oldBuf = nullptr;
       portENTER_CRITICAL(&g_mux);
-      if (g_rxBuf) free(g_rxBuf);
+      if (!g_enabled) {
+        portEXIT_CRITICAL(&g_mux);
+        free(newBuf);
+        return;
+      }
+      oldBuf = g_rxBuf;
       g_rxBuf = newBuf;
       g_rxTotal = totalLen;
       g_rxGot = 0;
       g_rxSave = saveFlag;
       g_rxIsWallpaper = isWp;
       g_rxDone = false;
-      portEXIT_CRITICAL(&g_mux);
-
       if (titleLen > 0) {
         size_t tCopy = std::min<size_t>(titleLen, 64);
-        portENTER_CRITICAL(&g_mux);
         memcpy(g_rxTitleBuf, data + 8, tCopy);
         g_rxTitleBuf[tCopy] = '\0';
-        portEXIT_CRITICAL(&g_mux);
       } else {
-        portENTER_CRITICAL(&g_mux);
         strcpy(g_rxTitleBuf, isWp ? "wallpaper.jpg" : "App_Push");
-        portEXIT_CRITICAL(&g_mux);
       }
+      portEXIT_CRITICAL(&g_mux);
+      if (oldBuf) free(oldBuf);
     } else if (cmd == 0x02 && len > 1) {
       portENTER_CRITICAL(&g_mux);
       if (g_rxBuf && !g_rxDone && g_rxGot < g_rxTotal) {
@@ -203,17 +221,28 @@ class RxCB : public BLECharacteristicCallbacks {
       g_statusMsgReady = true;
       portEXIT_CRITICAL(&g_mux);
     } else if (cmd == 0x06) {
-      g_fixMode = (len >= 2) ? data[1] : 0;
+      uint8_t mode = (len >= 2) ? data[1] : 0;
+      portENTER_CRITICAL(&g_mux);
+      g_fixMode = mode;
       g_fixPending = true;
+      portEXIT_CRITICAL(&g_mux);
     } else if (cmd == 0x07) {
       g_listDocsReq = true;
     } else if (cmd == 0x0A) {
       g_clearDocsReq = true;
     } else if (cmd == 0x0B) {
       g_clearWpReq = true;
-    } else if (cmd == 0x0C && len >= 2) {
-      g_petVal = (data[1] != 0);
-      g_petReq = true;
+    } else if (cmd == 0x0C) {
+      // Legacy pet toggle command: silently ignored for backward compatibility
+    } else if (cmd == 0x0D && len >= 11) {
+      // [0x0D, epochSec(u64 LE, 8 bytes), tzOffsetMin(i16 LE, 2 bytes)]
+      uint64_t ep = readLE64(data + 1);
+      int16_t tz = (int16_t)readLE16(data + 9);
+      portENTER_CRITICAL(&g_mux);
+      g_timeSyncEpoch = (int64_t)ep;
+      g_timeSyncTz = tz;
+      g_timeSyncReq = true;
+      portEXIT_CRITICAL(&g_mux);
     } else if ((cmd == 0x08 || cmd == 0x09) && len > 1) {
       size_t n = std::min<size_t>(len - 1, 64);
       portENTER_CRITICAL(&g_mux);
@@ -284,7 +313,7 @@ void setListDocsCallback(ListDocsCallback cb)         { g_listDocsCb = std::move
 void setClearUserDocsCallback(ListDocsCallback cb)    { g_clearDocsCb = std::move(cb); }
 void setWallpaperCallback(WallpaperCallback cb)       { g_wpCb = std::move(cb); }
 void setClearWallpaperCallback(ListDocsCallback cb)   { g_clearWpCb = std::move(cb); }
-void setPetToggleCallback(PetToggleCallback cb)       { g_petCb = std::move(cb); }
+void setTimeSyncCallback(TimeSyncCallback cb)         { g_timeSyncCb = std::move(cb); }
 
 void notifyBattery(int batteryPct, bool isCharging) {
   if (!g_connected || !g_txChar) return;
@@ -359,15 +388,16 @@ void stop() {
     }
   }
   g_connected = false;
+  uint8_t* oldBuf = nullptr;
   portENTER_CRITICAL(&g_mux);
-  if (g_rxBuf) {
-    free(g_rxBuf);
-    g_rxBuf = nullptr;
-  }
+  oldBuf = g_rxBuf;
+  g_rxBuf = nullptr;
   g_rxTotal = 0;
   g_rxGot = 0;
   g_rxDone = false;
+  g_timeSyncReq = false;
   portEXIT_CRITICAL(&g_mux);
+  if (oldBuf) free(oldBuf);
 }
 
 bool isEnabled()   { return g_enabled; }
@@ -405,13 +435,16 @@ void tick(int batteryPct, bool isCharging) {
     g_statusMsgReady = false;
     portEXIT_CRITICAL(&g_mux);
     if (g_statusCb && msg[0]) {
-      g_statusCb(FontMgr::normalizeVietnameseUtf8(String(msg)));
+      g_statusCb(String(msg));
     }
   }
 
   if (g_fixPending) {
-    uint8_t mode = g_fixMode;
+    uint8_t mode = 0;
+    portENTER_CRITICAL(&g_mux);
+    mode = g_fixMode;
     g_fixPending = false;
+    portEXIT_CRITICAL(&g_mux);
     if (g_fixCb) g_fixCb(mode);
   }
 
@@ -430,10 +463,15 @@ void tick(int batteryPct, bool isCharging) {
     if (g_clearWpCb) g_clearWpCb();
   }
 
-  if (g_petReq) {
-    bool val = g_petVal;
-    g_petReq = false;
-    if (g_petCb) g_petCb(val);
+  if (g_timeSyncReq) {
+    int64_t ep = 0;
+    int16_t tz = 420;
+    portENTER_CRITICAL(&g_mux);
+    ep = g_timeSyncEpoch;
+    tz = g_timeSyncTz;
+    g_timeSyncReq = false;
+    portEXIT_CRITICAL(&g_mux);
+    if (g_timeSyncCb) g_timeSyncCb(ep, tz);
   }
 
   while (true) {
@@ -476,7 +514,8 @@ void tick(int batteryPct, bool isCharging) {
       if (isWp) {
         if (g_wpCb) g_wpCb(buf, total);
       } else if (g_textCb) {
-        String md = FontMgr::normalizeVietnameseUtf8(String((const char*)buf, total));
+        // Pass raw UTF-8; doc_layout.cpp performs Vietnamese normalization once
+        String md((const char*)buf, total);
         g_textCb(String(titleBuf), md, save);
       }
     }

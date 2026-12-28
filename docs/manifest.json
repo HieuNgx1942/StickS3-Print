@@ -1,8 +1,8 @@
 {
-  "hotVersion": 9,
+  "hotVersion": 10,
   "minNativeVersion": 2,
-  "latestNativeVersion": 14,
-  "changelog": "v3.5: Chống bootloop 3 lớp trên StickS3 (kiểm tra biên toán học, layout RAM trước khi lưu Flash, Safe Mode nhảy thẳng về màn hình chờ), sửa lỗi văng App khi bấm Nạp FW (luồng UI an toàn + hộp thoại tiến trình + block 1024B/45s), chống gửi lặp AI (Lưu + Tự gửi), nâng cấp Pet AOD nền đen tự đi lại/nhảy rồi tự tắt và thêm script kiểm tra phát hành tự động.",
+  "latestNativeVersion": 15,
+  "changelog": "v3.6: Tự đồng bộ giờ RTC (RX8130) khi kết nối BLE/USB, tài liệu trên StickS3 tự xoá sau 24h, bỏ Chibi Pet để giải phóng RAM, chuyển canvas sang PSRAM, chống treo khi dựng layout tài liệu dài và sửa lỗi giải phóng bộ đệm BLE; tài liệu AI lưu Flash được đặt tên theo giờ (AI_HHmmss).",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

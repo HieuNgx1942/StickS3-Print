@@ -323,10 +323,22 @@ static bool isCombiningMark(uint32_t cp) {
 }
 
 String normalizeVietnameseUtf8(const String& in) {
+  const char* raw = in.c_str();
+  const size_t n = in.length();
+  bool needsNorm = false;
+  for (size_t i = 0; i < n; i++) {
+    uint8_t b = (uint8_t)raw[i];
+    if (b == 0xCC || b == 0xCD || b == '\r') {
+      needsNorm = true;
+      break;
+    }
+  }
+  if (!needsNorm) return in;
+
   String out;
-  out.reserve(in.length());
-  const char* p = in.c_str();
-  const char* end = p + in.length();
+  out.reserve(n);
+  const char* p = raw;
+  const char* end = raw + n;
 
   bool hasPending = false;
   uint32_t pending = 0;

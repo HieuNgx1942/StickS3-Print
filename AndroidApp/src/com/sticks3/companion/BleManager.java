@@ -39,9 +39,9 @@ public class BleManager {
     private BluetoothLeScanner scanner;
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic rxChar;
-    private boolean connected = false;
-    private boolean scanning = false;
-    private boolean manualDisconnect = false;
+    private volatile boolean connected = false;
+    private volatile boolean scanning = false;
+    private volatile boolean manualDisconnect = false;
     private int reconnectAttempts = 0;
     private static final int MAX_RECONNECT_ATTEMPTS = 5;
     private int mtuPayload = 20; // safe default until MTU callback succeeds
@@ -197,6 +197,7 @@ public class BleManager {
             inFlightRetries = 0;
         }
         docListBuf = null;
+        audioStream = null;
         if (notifyAbort && wasSendingText) {
             mainHandler.post(() -> listener.onTextSent(false, "Mất kết nối BLE khi đang gửi"));
         }
@@ -244,6 +245,8 @@ public class BleManager {
                 connected = false;
                 rxChar = null;
                 statusRequestedOnConnect = false;
+                if (gatt == g) gatt = null;
+                try { g.close(); } catch (Exception ignored) {}
                 resetTxStateLocked(true);
                 if (!manualDisconnect) {
                     postState("Mất kết nối — đang nối lại...", false);
@@ -295,6 +298,7 @@ public class BleManager {
                             sendFix(m);
                         } else {
                             requestStatus();
+                            syncTime();
                         }
                     }
                 }, 600);
@@ -315,7 +319,10 @@ public class BleManager {
         }
 
         private void runStatusSafe() {
-            if (isConnected()) requestStatus();
+            if (isConnected()) {
+                requestStatus();
+                syncTime();
+            }
         }
 
         @Override
@@ -330,6 +337,7 @@ public class BleManager {
                         sendFix(m);
                     } else {
                         requestStatus();
+                        syncTime();
                     }
                 }, 120);
             }
@@ -537,9 +545,21 @@ public class BleManager {
         enqueuePacket(new byte[]{0x0B}, false);
     }
 
-    public void setPetEnabledOnS3(boolean enabled) {
+    /**
+     * Sync StickS3 RX8130 RTC: [0x0D, epochSec(u64 LE), tzOffsetMin(i16 LE)] = 11 bytes.
+     */
+    public void syncTime() {
         if (!isConnected()) return;
-        enqueuePacket(new byte[]{0x0C, (byte) (enabled ? 1 : 0)}, false);
+        long nowMs = System.currentTimeMillis();
+        long epochSec = nowMs / 1000L;
+        int tzOffsetMin = TimeZone.getDefault().getOffset(nowMs) / 60000;
+        byte[] pkt = new byte[11];
+        pkt[0] = 0x0D;
+        for (int i = 0; i < 8; i++) {
+            pkt[1 + i] = (byte) ((epochSec >>> (8 * i)) & 0xFF);
+        }
+        putLE16(pkt, 9, tzOffsetMin & 0xFFFF);
+        enqueuePacket(pkt, false);
     }
 
     public void sendWallpaper(byte[] jpegBytes) {

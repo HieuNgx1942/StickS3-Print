@@ -80,8 +80,8 @@ struct DocumentLayout {
   std::vector<LayoutLine, PsramAllocator<LayoutLine>> lines;
   std::vector<LayoutRun, PsramAllocator<LayoutRun>> runs;
   std::vector<char, PsramAllocator<char>> textArena;
-  std::vector<std::unique_ptr<MathExpr>> mathPool;
-  std::vector<std::unique_ptr<DiagramBox>> diagramPool;
+  std::vector<std::unique_ptr<MathExpr>, PsramAllocator<std::unique_ptr<MathExpr>>> mathPool;
+  std::vector<std::unique_ptr<DiagramBox>, PsramAllocator<std::unique_ptr<DiagramBox>>> diagramPool;
   int32_t totalHeight = 0;
   int16_t maxLineWidth = 0;
   int16_t viewportW   = 240;

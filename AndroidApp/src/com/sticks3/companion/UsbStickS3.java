@@ -511,6 +511,7 @@ public class UsbStickS3 {
         withPermission(cb, (s, c) -> {
             drainQuietly(s, 60);
             postProgress(c, "Đang đọc danh sách tệp USB-C...");
+            sendTimeBestEffort(s);
             s.writeLine("LIST");
             String reply = s.readText(950);
             postDone(c, true, "Đã tải danh sách USB-C.", reply);
@@ -559,6 +560,7 @@ public class UsbStickS3 {
             }
             postProgress(c, "Đang gửi " + (body.length / 1024) + " KB qua cáp USB-C...");
             drainQuietly(s, 60);
+            sendTimeBestEffort(s);
             String cmd = (saveToFlash ? "PUT " : "DISPLAY ") + safeTitle + " " + body.length;
             s.writeLine(cmd);
             String ack = s.readUntil("READY", 2000);
@@ -623,13 +625,29 @@ public class UsbStickS3 {
         });
     }
 
-    public void setPetEnabledOverUsb(boolean enabled, Callback cb) {
+    /** Sync StickS3 RX8130 RTC over USB: "TIME <epochSec> <tzOffsetMin>". */
+    public void syncTimeOverUsb(Callback cb) {
         withPermission(cb, (s, c) -> {
             drainQuietly(s, 60);
-            s.writeLine("PET " + (enabled ? "1" : "0"));
-            String done = s.readText(800).trim();
-            postDone(c, done.contains("OK PET"), enabled ? "Đã bật Chibi Pet" : "Đã tắt Chibi Pet", done);
+            s.writeLine(buildTimeCommand());
+            String done = s.readText(600).trim();
+            boolean ok = done.contains("OK TIME");
+            postDone(c, ok, ok ? "Đã đồng bộ giờ StickS3 qua USB-C" : ("Phản hồi USB: " + done), done);
         });
+    }
+
+    private static String buildTimeCommand() {
+        long nowMs = System.currentTimeMillis();
+        int tzOffsetMin = java.util.TimeZone.getDefault().getOffset(nowMs) / 60000;
+        return "TIME " + (nowMs / 1000L) + " " + tzOffsetMin;
+    }
+
+    /** Best-effort RTC sync piggybacked on routine USB commands; never fails the caller. */
+    private void sendTimeBestEffort(UsbSession s) {
+        try {
+            s.writeLine(buildTimeCommand());
+            drainQuietly(s, 120);
+        } catch (Exception ignored) {}
     }
 
     // =========================================================================

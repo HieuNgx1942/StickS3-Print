@@ -1,8 +1,39 @@
 #pragma once
 #include <stdint.h>
+#include <limits>
 #include <vector>
 #include <M5Unified.h>
+#include <esp_heap_caps.h>
 #include "types.h"
+
+static constexpr size_t MAX_MATH_NODES = 1024;
+
+// Allocator targeting StickS3's 8 MB OPI PSRAM so math AST nodes stay off internal DRAM
+template <typename T>
+struct MathPsramAllocator {
+  using value_type = T;
+  MathPsramAllocator() noexcept = default;
+  template <typename U>
+  MathPsramAllocator(const MathPsramAllocator<U>&) noexcept {}
+
+  T* allocate(size_t n) {
+    if (n == 0) return nullptr;
+    if (n > (std::numeric_limits<size_t>::max() / sizeof(T))) return nullptr;
+    size_t bytes = n * sizeof(T);
+    void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) p = malloc(bytes);
+    return static_cast<T*>(p);
+  }
+
+  void deallocate(T* p, size_t) noexcept {
+    if (p) heap_caps_free(p);
+  }
+
+  template <typename U>
+  bool operator==(const MathPsramAllocator<U>&) const noexcept { return true; }
+  template <typename U>
+  bool operator!=(const MathPsramAllocator<U>&) const noexcept { return false; }
+};
 
 enum MathNodeKind : uint8_t {
   MN_ROW = 0,       // horizontal sequence of children
@@ -68,7 +99,7 @@ struct MathNode {
   int32_t a = -1;
   int32_t b = -1;
   int32_t c = -1;
-  std::vector<int32_t> children;
+  std::vector<int32_t, MathPsramAllocator<int32_t>> children;
 
   // Matrix dimensions (MN_MATRIX)
   uint16_t rows = 0;
@@ -82,15 +113,15 @@ struct MathNode {
   bool display    = false;
 
   // Cached sub-layout offsets for matrix columns/rows & array borders
-  std::vector<int16_t> colWidths;
-  std::vector<int16_t> rowAscents;
-  std::vector<int16_t> rowDescents;
-  std::vector<uint8_t> colSeps;   // size cols+1: 0=none, 1='|', 2='||'
-  std::vector<bool>    rowHlines; // size rows+1: horizontal rule before row r (and after last row)
+  std::vector<int16_t, MathPsramAllocator<int16_t>> colWidths;
+  std::vector<int16_t, MathPsramAllocator<int16_t>> rowAscents;
+  std::vector<int16_t, MathPsramAllocator<int16_t>> rowDescents;
+  std::vector<uint8_t, MathPsramAllocator<uint8_t>> colSeps;   // size cols+1: 0=none, 1='|', 2='||'
+  std::vector<uint8_t, MathPsramAllocator<uint8_t>> rowHlines; // size rows+1: horizontal rule before row r (and after last row)
 };
 
 struct MathExpr {
-  std::vector<MathNode> nodes;
+  std::vector<MathNode, MathPsramAllocator<MathNode>> nodes;
   int32_t root    = -1;
   int16_t width   = 0;
   int16_t ascent  = 0;
@@ -105,6 +136,7 @@ struct MathExpr {
   }
 
   int32_t addNode(MathNodeKind kind) {
+    if (nodes.size() >= MAX_MATH_NODES) return -1;
     MathNode n;
     n.kind = kind;
     nodes.push_back(std::move(n));
