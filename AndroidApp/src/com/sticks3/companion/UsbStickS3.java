@@ -511,7 +511,6 @@ public class UsbStickS3 {
         withPermission(cb, (s, c) -> {
             drainQuietly(s, 60);
             postProgress(c, "Đang đọc danh sách tệp USB-C...");
-            sendTimeBestEffort(s);
             s.writeLine("LIST");
             String reply = s.readText(950);
             postDone(c, true, "Đã tải danh sách USB-C.", reply);
@@ -560,7 +559,6 @@ public class UsbStickS3 {
             }
             postProgress(c, "Đang gửi " + (body.length / 1024) + " KB qua cáp USB-C...");
             drainQuietly(s, 60);
-            sendTimeBestEffort(s);
             String cmd = (saveToFlash ? "PUT " : "DISPLAY ") + safeTitle + " " + body.length;
             s.writeLine(cmd);
             String ack = s.readUntil("READY", 2000);
@@ -578,8 +576,9 @@ public class UsbStickS3 {
                     return;
                 }
                 off += written;
+                if (off < body.length) Thread.sleep(8);
             }
-            String done = s.readText(1800).trim();
+            String done = readAck(s, 6000).trim();
             boolean ok = done.contains("OK ");
             postDone(c, ok, ok ? ("Đã gửi thẳng qua cáp USB-C: " + safeTitle) : ("Phản hồi USB: " + done), done);
         });
@@ -609,11 +608,29 @@ public class UsbStickS3 {
                     return;
                 }
                 off += written;
+                if (off < jpegBytes.length) Thread.sleep(8);
             }
-            String done = s.readText(1800).trim();
+            String done = readAck(s, 6000).trim();
             boolean ok = done.contains("OK WALLPAPER");
             postDone(c, ok, ok ? "Đã đặt ảnh nền qua USB-C!" : ("Phản hồi USB: " + done), done);
         });
+    }
+
+    private static String readAck(UsbSession s, int timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[256];
+        while (System.currentTimeMillis() < end) {
+            int n = s.conn.bulkTransfer(s.epIn, buf, buf.length, 100);
+            if (n > 0) {
+                out.write(buf, 0, n);
+                String str = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                if (str.contains("OK ") || str.contains("ERR ")) {
+                    return str;
+                }
+            }
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     public void clearWallpaperOverUsb(Callback cb) {
@@ -623,31 +640,6 @@ public class UsbStickS3 {
             String done = s.readText(1000).trim();
             postDone(c, done.contains("OK CLEAR_WP"), "Đã xoá ảnh nền qua USB-C", done);
         });
-    }
-
-    /** Sync StickS3 RX8130 RTC over USB: "TIME <epochSec> <tzOffsetMin>". */
-    public void syncTimeOverUsb(Callback cb) {
-        withPermission(cb, (s, c) -> {
-            drainQuietly(s, 60);
-            s.writeLine(buildTimeCommand());
-            String done = s.readText(600).trim();
-            boolean ok = done.contains("OK TIME");
-            postDone(c, ok, ok ? "Đã đồng bộ giờ StickS3 qua USB-C" : ("Phản hồi USB: " + done), done);
-        });
-    }
-
-    private static String buildTimeCommand() {
-        long nowMs = System.currentTimeMillis();
-        int tzOffsetMin = java.util.TimeZone.getDefault().getOffset(nowMs) / 60000;
-        return "TIME " + (nowMs / 1000L) + " " + tzOffsetMin;
-    }
-
-    /** Best-effort RTC sync piggybacked on routine USB commands; never fails the caller. */
-    private void sendTimeBestEffort(UsbSession s) {
-        try {
-            s.writeLine(buildTimeCommand());
-            drainQuietly(s, 120);
-        } catch (Exception ignored) {}
     }
 
     // =========================================================================

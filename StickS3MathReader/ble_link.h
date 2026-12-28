@@ -13,7 +13,6 @@ using FixCallback          = std::function<void(uint8_t mode)>;
 using DocNameCallback      = std::function<void(const String& docName)>;
 using ListDocsCallback     = std::function<void()>;
 using WallpaperCallback    = std::function<void(const uint8_t* data, size_t len)>;
-using TimeSyncCallback     = std::function<void(int64_t epochSec, int16_t tzOffsetMin)>;
 
 void setTextReceivedCallback(TextReceivedCallback cb);
 void setRemoteMicCallback(RemoteMicCallback cb);
@@ -25,7 +24,6 @@ void setListDocsCallback(ListDocsCallback cb);
 void setClearUserDocsCallback(ListDocsCallback cb);
 void setWallpaperCallback(WallpaperCallback cb);
 void setClearWallpaperCallback(ListDocsCallback cb);
-void setTimeSyncCallback(TimeSyncCallback cb);
 void sendDocList(const String& payload);
 void notifyBattery(int batteryPct, bool isCharging);
 

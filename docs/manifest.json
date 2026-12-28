@@ -1,8 +1,8 @@
 {
-  "hotVersion": 10,
+  "hotVersion": 11,
   "minNativeVersion": 2,
-  "latestNativeVersion": 15,
-  "changelog": "v3.6: Tự đồng bộ giờ RTC (RX8130) khi kết nối BLE/USB, tài liệu trên StickS3 tự xoá sau 24h, bỏ Chibi Pet để giải phóng RAM, chuyển canvas sang PSRAM, chống treo khi dựng layout tài liệu dài và sửa lỗi giải phóng bộ đệm BLE; tài liệu AI lưu Flash được đặt tên theo giờ (AI_HHmmss).",
+  "latestNativeVersion": 16,
+  "changelog": "v3.7: Tăng bộ đệm nhận USB-C Serial lên 4096 B + giữ thức khi truyền raw (hết lỗi timeout >30 KB), bỏ hẳn đồng hồ RTC/time cho nhẹ RAM và boot nhanh hơn, giữ tự xoá tài liệu 24h theo tuổi file và AOD pin tĩnh tối giản.",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

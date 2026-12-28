@@ -1534,12 +1534,12 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     tvWebInfo.setText("Chưa có câu trả lời");
                     return;
                 }
-                etPasteTitle.setText("AI");
-                etPasteBody.setText(text);
                 String outTitle = "AI";
                 if (saveWebToFlash) {
                     outTitle = "AI_" + new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date());
                 }
+                etPasteTitle.setText(outTitle);
+                etPasteBody.setText(text);
                 pushToStickS3(outTitle, text, saveWebToFlash);
             } catch (Exception e) {
                 tvWebInfo.setText("Lỗi đọc: " + e.getMessage());

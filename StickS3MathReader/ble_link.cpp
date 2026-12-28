@@ -37,7 +37,6 @@ static ListDocsCallback     g_listDocsCb  = nullptr;
 static ListDocsCallback     g_clearDocsCb = nullptr;
 static WallpaperCallback    g_wpCb        = nullptr;
 static ListDocsCallback     g_clearWpCb   = nullptr;
-static TimeSyncCallback     g_timeSyncCb  = nullptr;
 
 // Pending events consumed safely on main loop (never touch Display/LittleFS inside BLE callback!)
 static volatile bool g_rxDone         = false;
@@ -51,9 +50,6 @@ static volatile uint8_t g_fixMode     = 0;
 static volatile bool g_listDocsReq    = false;
 static volatile bool g_clearDocsReq   = false;
 static volatile bool g_clearWpReq     = false;
-static volatile bool g_timeSyncReq    = false;
-static int64_t       g_timeSyncEpoch  = 0;
-static int16_t       g_timeSyncTz     = 420;
 
 // Thread-safe 8-slot ring queue for rapid OPEN/DEL BLE commands
 struct DocOp {
@@ -115,9 +111,6 @@ static uint16_t readLE16(const uint8_t* p) {
 }
 static uint32_t readLE32(const uint8_t* p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-static uint64_t readLE64(const uint8_t* p) {
-  return (uint64_t)readLE32(p) | ((uint64_t)readLE32(p + 4) << 32);
 }
 static void writeLE16(uint8_t* p, uint16_t v) {
   p[0] = (uint8_t)(v & 0xFF);
@@ -232,17 +225,8 @@ class RxCB : public BLECharacteristicCallbacks {
       g_clearDocsReq = true;
     } else if (cmd == 0x0B) {
       g_clearWpReq = true;
-    } else if (cmd == 0x0C) {
-      // Legacy pet toggle command: silently ignored for backward compatibility
-    } else if (cmd == 0x0D && len >= 11) {
-      // [0x0D, epochSec(u64 LE, 8 bytes), tzOffsetMin(i16 LE, 2 bytes)]
-      uint64_t ep = readLE64(data + 1);
-      int16_t tz = (int16_t)readLE16(data + 9);
-      portENTER_CRITICAL(&g_mux);
-      g_timeSyncEpoch = (int64_t)ep;
-      g_timeSyncTz = tz;
-      g_timeSyncReq = true;
-      portEXIT_CRITICAL(&g_mux);
+    } else if (cmd == 0x0C || cmd == 0x0D) {
+      // Legacy pet toggle (0x0C) & time sync (0x0D): silently ignored for backward compatibility
     } else if ((cmd == 0x08 || cmd == 0x09) && len > 1) {
       size_t n = std::min<size_t>(len - 1, 64);
       portENTER_CRITICAL(&g_mux);
@@ -313,7 +297,6 @@ void setListDocsCallback(ListDocsCallback cb)         { g_listDocsCb = std::move
 void setClearUserDocsCallback(ListDocsCallback cb)    { g_clearDocsCb = std::move(cb); }
 void setWallpaperCallback(WallpaperCallback cb)       { g_wpCb = std::move(cb); }
 void setClearWallpaperCallback(ListDocsCallback cb)   { g_clearWpCb = std::move(cb); }
-void setTimeSyncCallback(TimeSyncCallback cb)         { g_timeSyncCb = std::move(cb); }
 
 void notifyBattery(int batteryPct, bool isCharging) {
   if (!g_connected || !g_txChar) return;
@@ -395,7 +378,6 @@ void stop() {
   g_rxTotal = 0;
   g_rxGot = 0;
   g_rxDone = false;
-  g_timeSyncReq = false;
   portEXIT_CRITICAL(&g_mux);
   if (oldBuf) free(oldBuf);
 }
@@ -461,17 +443,6 @@ void tick(int batteryPct, bool isCharging) {
   if (g_clearWpReq) {
     g_clearWpReq = false;
     if (g_clearWpCb) g_clearWpCb();
-  }
-
-  if (g_timeSyncReq) {
-    int64_t ep = 0;
-    int16_t tz = 420;
-    portENTER_CRITICAL(&g_mux);
-    ep = g_timeSyncEpoch;
-    tz = g_timeSyncTz;
-    g_timeSyncReq = false;
-    portEXIT_CRITICAL(&g_mux);
-    if (g_timeSyncCb) g_timeSyncCb(ep, tz);
   }
 
   while (true) {

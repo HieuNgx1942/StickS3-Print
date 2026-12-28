@@ -298,7 +298,6 @@ public class BleManager {
                             sendFix(m);
                         } else {
                             requestStatus();
-                            syncTime();
                         }
                     }
                 }, 600);
@@ -321,7 +320,6 @@ public class BleManager {
         private void runStatusSafe() {
             if (isConnected()) {
                 requestStatus();
-                syncTime();
             }
         }
 
@@ -337,7 +335,6 @@ public class BleManager {
                         sendFix(m);
                     } else {
                         requestStatus();
-                        syncTime();
                     }
                 }, 120);
             }
@@ -543,23 +540,6 @@ public class BleManager {
     public void clearWallpaperOnS3() {
         if (!isConnected()) return;
         enqueuePacket(new byte[]{0x0B}, false);
-    }
-
-    /**
-     * Sync StickS3 RX8130 RTC: [0x0D, epochSec(u64 LE), tzOffsetMin(i16 LE)] = 11 bytes.
-     */
-    public void syncTime() {
-        if (!isConnected()) return;
-        long nowMs = System.currentTimeMillis();
-        long epochSec = nowMs / 1000L;
-        int tzOffsetMin = TimeZone.getDefault().getOffset(nowMs) / 60000;
-        byte[] pkt = new byte[11];
-        pkt[0] = 0x0D;
-        for (int i = 0; i < 8; i++) {
-            pkt[1 + i] = (byte) ((epochSec >>> (8 * i)) & 0xFF);
-        }
-        putLE16(pkt, 9, tzOffsetMin & 0xFFFF);
-        enqueuePacket(pkt, false);
     }
 
     public void sendWallpaper(byte[] jpegBytes) {

@@ -11,7 +11,7 @@ static DisplayCallback g_displayCb = nullptr;
 static FixCallback g_fixCb = nullptr;
 static WallpaperCallback g_wpCb = nullptr;
 static SimpleCallback g_clearWpCb = nullptr;
-static TimeSyncCallback g_timeSyncCb = nullptr;
+static SimpleCallback g_powerOffCb = nullptr;
 static String g_lineBuf;
 static bool g_receivingRaw = false;
 static uint8_t g_rawMode = 0; // 0=PUT, 1=DISPLAY, 2=WALLPAPER
@@ -24,8 +24,6 @@ static uint32_t g_lastRawMs = 0;
 static constexpr uint32_t RAW_TIMEOUT_MS   = 10000;
 static constexpr size_t   MAX_RAW_BYTES    = 400000;
 static constexpr size_t   MAX_WP_BYTES     = 96000;
-static constexpr int64_t  MIN_SYNCED_EPOCH = 1700000000LL;
-static constexpr int64_t  MAX_VALID_EPOCH  = 4102444800LL;
 
 static bool parseStrictInt64(const String& s, int64_t& out) {
   if (s.length() == 0) return false;
@@ -60,8 +58,12 @@ void setWallpaperCallbacks(WallpaperCallback wpCb, SimpleCallback clearWpCb) {
   g_clearWpCb = std::move(clearWpCb);
 }
 
-void setTimeSyncCallback(TimeSyncCallback cb) {
-  g_timeSyncCb = std::move(cb);
+void setPowerOffCallback(SimpleCallback powerOffCb) {
+  g_powerOffCb = std::move(powerOffCb);
+}
+
+bool isReceivingRaw() {
+  return g_receivingRaw;
 }
 
 static void handleCommand(const String& cmdLine) {
@@ -83,6 +85,14 @@ static void handleCommand(const String& cmdLine) {
   if (line.equalsIgnoreCase("FIX_DEEP")) {
     if (g_fixCb) g_fixCb(1);
     Serial.println("OK FIX_DEEP");
+    return;
+  }
+
+  if (line.equalsIgnoreCase("POWEROFF")) {
+    Serial.println("OK POWEROFF");
+    Serial.flush();
+    delay(100);
+    if (g_powerOffCb) g_powerOffCb();
     return;
   }
 
@@ -140,49 +150,9 @@ static void handleCommand(const String& cmdLine) {
     return;
   }
 
-  if (line.startsWith("TIME ") || line.startsWith("time ")) {
-    String rest = line.substring(5);
-    rest.trim();
-    int sp = rest.indexOf(' ');
-    int64_t epochSec = 0;
-    int16_t tzMin = 420;
-    if (sp > 0) {
-      String epStr = rest.substring(0, sp);
-      epStr.trim();
-      String tzStr = rest.substring(sp + 1);
-      tzStr.trim();
-      if (!parseStrictInt64(epStr, epochSec)) {
-        Serial.println("ERR BAD_TIME");
-        return;
-      }
-      if (tzStr.length() > 0) {
-        int64_t tzParsed = 420;
-        if (!parseStrictInt64(tzStr, tzParsed) || tzParsed < -720 || tzParsed > 840) {
-          Serial.println("ERR BAD_TZ");
-          return;
-        }
-        tzMin = (int16_t)tzParsed;
-      }
-    } else {
-      if (!parseStrictInt64(rest, epochSec)) {
-        Serial.println("ERR BAD_TIME");
-        return;
-      }
-      AppSettings s;
-      Storage::loadSettings(s);
-      tzMin = s.tzOffsetMin;
-    }
-    if (epochSec < MIN_SYNCED_EPOCH || epochSec >= MAX_VALID_EPOCH) {
-      Serial.println("ERR BAD_TIME");
-      return;
-    }
-    if (g_timeSyncCb) {
-      g_timeSyncCb(epochSec, tzMin);
-    } else if (!Storage::syncRtcTime(epochSec, tzMin)) {
-      Serial.println("ERR TIME_FAIL");
-      return;
-    }
-    Serial.printf("OK TIME %lld\n", (long long)epochSec);
+  if (line.equalsIgnoreCase("TIME") || line.startsWith("TIME ") || line.startsWith("time ")) {
+    // Legacy time-sync command: kept as no-op for older APK compatibility
+    Serial.println("OK TIME 0");
     return;
   }
 
@@ -193,20 +163,31 @@ static void handleCommand(const String& cmdLine) {
     size_t dmaLargest = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
     size_t psramFree  = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     size_t docCount   = Storage::listDocs().size();
-    int64_t rtcEpoch  = Storage::currentEpoch();
-    Serial.printf("HEAP int_free=%lu int_largest=%lu dma_free=%lu dma_largest=%lu psram_free=%lu docs=%lu rtc=%lld\n",
+    Serial.printf("HEAP int_free=%lu int_largest=%lu dma_free=%lu dma_largest=%lu psram_free=%lu docs=%lu\n",
                   (unsigned long)intFree,
                   (unsigned long)intLargest,
                   (unsigned long)dmaFree,
                   (unsigned long)dmaLargest,
                   (unsigned long)psramFree,
-                  (unsigned long)docCount,
-                  (long long)rtcEpoch);
+                  (unsigned long)docCount);
     return;
   }
 
-  if (line.equalsIgnoreCase("PURGE")) {
-    int removed = Storage::purgeExpiredDocs(86400);
+  if (line.equalsIgnoreCase("PURGE") || line.startsWith("PURGE ") || line.startsWith("purge ")) {
+    uint32_t advanceSec = 0;
+    if (line.length() > 5) {
+      String arg = line.substring(5);
+      arg.trim();
+      if (arg.length() > 0) {
+        int64_t parsed = 0;
+        if (!parseStrictInt64(arg, parsed) || parsed < 0 || parsed > 31536000LL) {
+          Serial.println("ERR BAD_ARG");
+          return;
+        }
+        advanceSec = (uint32_t)parsed;
+      }
+    }
+    int removed = Storage::advanceDocAgesAndPurge(advanceSec, 86400);
     Serial.printf("OK PURGE %d\n", removed);
     return;
   }
@@ -312,7 +293,7 @@ void tick() {
       size_t remain = g_putExpected - g_putGot;
       size_t avail = (size_t)Serial.available();
       if (avail == 0) break;
-      size_t want = std::min<size_t>(256, std::min<size_t>(remain, avail));
+      size_t want = std::min<size_t>(1024, std::min<size_t>(remain, avail));
       size_t got = Serial.readBytes((char*)(g_putBuf + g_putGot), want);
       if (got > 0) {
         g_putGot += got;

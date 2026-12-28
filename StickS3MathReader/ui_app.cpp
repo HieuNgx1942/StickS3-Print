@@ -9,8 +9,9 @@
 #include "ble_link.h"
 #include <M5Unified.h>
 #include <esp_system.h>
+#include <esp_sleep.h>
+#include <driver/rtc_io.h>
 #include <algorithm>
-#include <time.h>
 
 namespace UIApp {
 
@@ -68,10 +69,8 @@ static uint32_t g_lastPurgeMs = 0;
 static bool g_userInteracted = false;
 static uint32_t g_aodEnterMs = 0;
 static bool g_aodFromAuto = false;
-static int32_t g_aodLastMinute = -1;
 static uint8_t g_aodLastConnMode = 255;
 static int g_aodLastDocCount = -1;
-static bool g_aodLastTimeSynced = false;
 
 // Button state machine (ONLY BtnA GPIO 11 and BtnB GPIO 12 — NEVER BtnPWR!)
 static bool g_aWaitDouble = false;
@@ -298,10 +297,10 @@ static void showEmptyState() {
   enterIdleAod(millis(), false);
 }
 
-static void purgeAndRefresh() {
+static void purgeAndRefresh(uint32_t deltaSec = 0) {
   String curDoc = g_cfg.lastDoc;
   bool hadSavedDoc = (!g_isTempView && curDoc.length() > 0);
-  int purged = Storage::purgeExpiredDocs(86400);
+  int purged = Storage::advanceDocAgesAndPurge(deltaSec, 86400);
   if (purged > 0) {
     if (g_screen == SCR_DOCS) {
       g_docList = Storage::listDocs();
@@ -368,34 +367,14 @@ static void renderIdleScreen() {
   bool portrait = (h > w);
 
   uint8_t connMode = getConnMode();
-  bool synced = Storage::isTimeSynced();
-  int64_t loc = synced ? Storage::localEpoch(g_cfg.tzOffsetMin) : 0;
-  int32_t curMin = -1;
-  char heroBuf[16];
-  char subBuf[20];
-  if (synced && loc > 0) {
-    curMin = (int32_t)(loc / 60);
-    time_t tt = (time_t)loc;
-    struct tm tmNow{};
-    gmtime_r(&tt, &tmNow);
-    snprintf(heroBuf, sizeof(heroBuf), "%02d:%02d", tmNow.tm_hour, tmNow.tm_min);
-    snprintf(subBuf, sizeof(subBuf), "%02d/%02d", tmNow.tm_mday, tmNow.tm_mon + 1);
-  } else {
-    synced = false;
-    snprintf(heroBuf, sizeof(heroBuf), "StickS3");
-    snprintf(subBuf, sizeof(subBuf), "Sẵn sàng");
-  }
-
   g_aodLastConnMode = connMode;
   g_aodLastDocCount = g_docCount;
-  g_aodLastTimeSynced = synced;
-  g_aodLastMinute = curMin;
 
   int batPct = std::clamp<int>(g_batPct, 0, 100);
   bool isFull = (g_charging && batPct >= 99);
   const char* batLabel = g_charging
     ? (isFull ? "Đã sạc đầy" : "Đang sạc")
-    : (batPct <= 15 ? "Pin yếu" : "Pin");
+    : (batPct <= 15 ? "Pin yếu" : "Sẵn sàng");
   uint32_t batLabelCol = g_charging
     ? (isFull ? 0x22C55E : 0x7DD3FC)
     : (batPct <= 15 ? 0xEF4444 : (g_wpReady ? 0x94A3B8 : 0x64748B));
@@ -434,42 +413,35 @@ static void renderIdleScreen() {
     }
 
     if (portrait) {
-      int barH = 60;
+      int barH = 44;
       int barY = h - barH;
       g_canvas.fillRect(0, barY, w, barH, 0x060A12);
       g_canvas.drawFastHLine(0, barY, w, 0x1E293B);
 
-      int hw = FontMgr::measureUtf8Px(heroBuf, 18);
-      int sw = FontMgr::measureUtf8Px(subBuf, 11);
-      FontMgr::drawUtf8Px(g_canvas, heroBuf, (w - hw) / 2, barY + 21, 0xF8FAFC, 18);
-      FontMgr::drawUtf8Px(g_canvas, subBuf, (w - sw) / 2, barY + 34, 0x94A3B8, 11);
-
-      int batW = 24, batH = 11;
-      int pctW = FontMgr::measureUtf8Px(pctBuf, 11);
-      int lblW = FontMgr::measureUtf8Px(batLabel, 10);
-      int totalW = batW + 2 + 5 + pctW + 5 + lblW;
-      int sx = std::max(4, (w - totalW) / 2);
-      int ry = barY + 49;
-      drawAodBatteryCapsule(sx, ry - batH + 1, batW, batH, batPct, g_charging);
-      FontMgr::drawUtf8Px(g_canvas, pctBuf, sx + batW + 7, ry, 0xF8FAFC, 11);
-      FontMgr::drawUtf8Px(g_canvas, batLabel, sx + batW + 7 + pctW + 5, ry, batLabelCol, 10);
-    } else {
-      int barH = 42;
-      int barY = h - barH;
-      g_canvas.fillRect(0, barY, w, barH, 0x060A12);
-      g_canvas.drawFastHLine(0, barY, w, 0x1E293B);
-
-      FontMgr::drawUtf8Px(g_canvas, heroBuf, 10, barY + 22, 0xF8FAFC, 18);
-      FontMgr::drawUtf8Px(g_canvas, subBuf, 10, barY + 35, 0x94A3B8, 10);
-
-      int batW = 26, batH = 12;
+      int batW = 28, batH = 13;
       int pctW = FontMgr::measureUtf8Px(pctBuf, 13);
-      int topRowW = batW + 2 + 6 + pctW;
-      int rx = w - topRowW - 10;
-      drawAodBatteryCapsule(rx, barY + 9, batW, batH, batPct, g_charging);
-      FontMgr::drawUtf8Px(g_canvas, pctBuf, rx + batW + 8, barY + 20, 0xF8FAFC, 13);
-      int lblW = FontMgr::measureUtf8Px(batLabel, 10);
-      FontMgr::drawUtf8Px(g_canvas, batLabel, w - lblW - 10, barY + 35, batLabelCol, 10);
+      int topW = batW + 2 + 6 + pctW;
+      int sx = std::max(4, (w - topW) / 2);
+      drawAodBatteryCapsule(sx, barY + 8, batW, batH, batPct, g_charging);
+      FontMgr::drawUtf8Px(g_canvas, pctBuf, sx + batW + 8, barY + 19, 0xF8FAFC, 13);
+
+      int lblW = FontMgr::measureUtf8Px(batLabel, 11);
+      FontMgr::drawUtf8Px(g_canvas, batLabel, (w - lblW) / 2, barY + 35, batLabelCol, 11);
+    } else {
+      int barH = 38;
+      int barY = h - barH;
+      g_canvas.fillRect(0, barY, w, barH, 0x060A12);
+      g_canvas.drawFastHLine(0, barY, w, 0x1E293B);
+
+      int batW = 30, batH = 14;
+      int pctW = FontMgr::measureUtf8Px(pctBuf, 15);
+      int leftW = batW + 2 + 7 + pctW;
+      int sx = 10;
+      drawAodBatteryCapsule(sx, barY + 12, batW, batH, batPct, g_charging);
+      FontMgr::drawUtf8Px(g_canvas, pctBuf, sx + batW + 9, barY + 24, 0xF8FAFC, 15);
+
+      int lblW = FontMgr::measureUtf8Px(batLabel, 11);
+      FontMgr::drawUtf8Px(g_canvas, batLabel, std::max(sx + leftW + 8, w - lblW - 10), barY + 23, batLabelCol, 11);
     }
   } else {
     g_canvas.fillSprite(0x000000);
@@ -483,36 +455,24 @@ static void renderIdleScreen() {
 
     int cx = w / 2;
     if (portrait) {
-      // Center hero
-      int hw = FontMgr::measureUtf8Px(heroBuf, 18);
-      int sw = FontMgr::measureUtf8Px(subBuf, 11);
-      FontMgr::drawUtf8Px(g_canvas, heroBuf, cx - hw / 2, 92, 0xF8FAFC, 18);
-      FontMgr::drawUtf8Px(g_canvas, subBuf, cx - sw / 2, 109, 0x64748B, 11);
+      int pctW = FontMgr::measureUtf8Px(pctBuf, 18);
+      FontMgr::drawUtf8Px(g_canvas, pctBuf, cx - pctW / 2, 92, 0xF8FAFC, 18);
 
-      // Battery block
-      int batW = 48, batH = 22;
-      drawAodBatteryCapsule(cx - batW / 2 - 1, 126, batW, batH, batPct, g_charging);
-      int pctW = FontMgr::measureUtf8Px(pctBuf, 15);
-      FontMgr::drawUtf8Px(g_canvas, pctBuf, cx - pctW / 2, 168, 0xF8FAFC, 15);
+      int batW = 54, batH = 24;
+      drawAodBatteryCapsule(cx - batW / 2 - 1, 108, batW, batH, batPct, g_charging);
+
       int lblW = FontMgr::measureUtf8Px(batLabel, 11);
-      FontMgr::drawUtf8Px(g_canvas, batLabel, cx - lblW / 2, 184, batLabelCol, 11);
+      FontMgr::drawUtf8Px(g_canvas, batLabel, cx - lblW / 2, 152, batLabelCol, 11);
     } else {
-      // Landscape 240x135 center hero
-      int hw = FontMgr::measureUtf8Px(heroBuf, 18);
-      int sw = FontMgr::measureUtf8Px(subBuf, 11);
-      FontMgr::drawUtf8Px(g_canvas, heroBuf, cx - hw / 2, 52, 0xF8FAFC, 18);
-      FontMgr::drawUtf8Px(g_canvas, subBuf, cx - sw / 2, 67, 0x64748B, 11);
+      // Landscape 240x135: large battery % + crisp vector capsule + status label
+      int pctW = FontMgr::measureUtf8Px(pctBuf, 18);
+      FontMgr::drawUtf8Px(g_canvas, pctBuf, cx - pctW / 2, 52, 0xF8FAFC, 18);
 
-      // Landscape battery row
-      int batW = 30, batH = 14;
-      int pctW = FontMgr::measureUtf8Px(pctBuf, 13);
+      int batW = 48, batH = 20;
+      drawAodBatteryCapsule(cx - batW / 2 - 1, 61, batW, batH, batPct, g_charging);
+
       int lblW = FontMgr::measureUtf8Px(batLabel, 11);
-      int totalW = batW + 2 + 6 + pctW + 7 + lblW;
-      int sx = std::max(6, cx - totalW / 2);
-      int batY = 81;
-      drawAodBatteryCapsule(sx, batY, batW, batH, batPct, g_charging);
-      FontMgr::drawUtf8Px(g_canvas, pctBuf, sx + batW + 8, batY + 11, 0xF8FAFC, 13);
-      FontMgr::drawUtf8Px(g_canvas, batLabel, sx + batW + 8 + pctW + 7, batY + 11, batLabelCol, 11);
+      FontMgr::drawUtf8Px(g_canvas, batLabel, cx - lblW / 2, 97, batLabelCol, 11);
     }
 
     if (g_aiStatus.length() > 0) {
@@ -1050,6 +1010,24 @@ static void handleLinkInfoButtons() {
   }
 }
 
+static void performPowerOff() {
+  WebPortal::stop();
+  BleLink::stop();
+  M5.Display.setBrightness(0);
+  M5.Display.sleep();
+  M5.Display.waitDisplay();
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  // Arm BtnA (GPIO 11, active-low) as deep-sleep wake source if USB keeps 3.3V alive
+  if (digitalRead(11) == HIGH) {
+    rtc_gpio_pullup_en(GPIO_NUM_11);
+    rtc_gpio_pulldown_dis(GPIO_NUM_11);
+    esp_sleep_enable_ext0_wakeup(GPIO_NUM_11, 0);
+  }
+  M5.Power.powerOff();
+  // Fallback if powerOff() ever returns while USB-powered
+  esp_deep_sleep_start();
+}
+
 static void performFix(uint8_t mode) {
   wakeScreen();
   if (mode == 1) {
@@ -1142,15 +1120,6 @@ void init() {
   auto dispCb = [](const String& title, const String& md, bool saveToFlash) {
     showTempContent(title, md, saveToFlash);
   };
-  auto timeSyncCb = [](int64_t epochSec, int16_t tzOffsetMin) {
-    Storage::syncRtcTime(epochSec, tzOffsetMin);
-    if (g_cfg.tzOffsetMin != tzOffsetMin) {
-      g_cfg.tzOffsetMin = tzOffsetMin;
-      Storage::saveSettings(g_cfg);
-    }
-    purgeAndRefresh();
-    g_dirty = true;
-  };
   WebPortal::setOpenDocCallback(openCb);
   WebPortal::setDisplayCallback(dispCb);
   WebPortal::setRemoteRecordCallback([]() {
@@ -1229,7 +1198,6 @@ void init() {
   };
   BleLink::setWallpaperCallback(wpSaveCb);
   BleLink::setClearWallpaperCallback(wpClearCb);
-  BleLink::setTimeSyncCallback(timeSyncCb);
 
   SerialProto::init(openCb, [](const String& title, const String& md) {
     showTempContent(title, md, false);
@@ -1240,7 +1208,7 @@ void init() {
     enterIdleAod(millis(), false);
     showToast("Đã đặt ảnh nền!", 2000);
   }, wpClearCb);
-  SerialProto::setTimeSyncCallback(timeSyncCb);
+  SerialProto::setPowerOffCallback(performPowerOff);
 
   // Start BLE ON by default so Android App auto-connects with zero menu diving!
   BleLink::start();
@@ -1290,10 +1258,18 @@ void tick() {
   uint32_t now = millis();
   updateBattery();
 
-  // Periodic 24h expired-document purge every 5 minutes
+  // Keep device awake and drain USB-C HWCDC quickly during raw Serial transfers
+  bool serialRawActive = SerialProto::isReceivingRaw();
+  if (serialRawActive) {
+    g_lastInputMs = now;
+    if (g_screen == SCR_IDLE) g_aodEnterMs = now;
+  }
+
+  // Periodic 24h expired-document purge every 5 minutes (lightweight uptime age)
   if (now - g_lastPurgeMs >= PURGE_INTERVAL_MS) {
+    uint32_t deltaSec = (now - g_lastPurgeMs) / 1000U;
     g_lastPurgeMs = now;
-    purgeAndRefresh();
+    purgeAndRefresh(deltaSec);
   }
 
   // Handle charger plug/unplug edge transitions cleanly (no bright flash on plug-in!)
@@ -1393,16 +1369,10 @@ void tick() {
       g_sleeping = true;
       g_dimmed = true;
     } else {
-      // Zero animation redraws: mark dirty ONLY on real state/minute change
+      // Zero animation redraws: mark dirty ONLY on real state change
       uint8_t connMode = getConnMode();
-      bool synced = Storage::isTimeSynced();
-      int64_t loc = synced ? Storage::localEpoch(g_cfg.tzOffsetMin) : 0;
-      bool effSynced = (synced && loc > 0);
-      int32_t curMin = effSynced ? (int32_t)(loc / 60) : -1;
       if (connMode != g_aodLastConnMode ||
-          g_docCount != g_aodLastDocCount ||
-          effSynced != g_aodLastTimeSynced ||
-          (effSynced && curMin != g_aodLastMinute)) {
+          g_docCount != g_aodLastDocCount) {
         g_dirty = true;
       }
     }
@@ -1450,9 +1420,10 @@ void tick() {
     g_canvas.pushSprite(0, 0);
   }
 
-  if (g_sleeping) delay(100);
+  if (serialRawActive) delay(1);
+  else if (g_sleeping) delay(100);
   else if (animating || anyBtnEvent) delay(4);
-  else delay(40);
+  else delay(30);
 }
 
 } // namespace UIApp

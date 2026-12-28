@@ -48,13 +48,19 @@ Assert-True ($dl -match 'delay\(1\);|yield\(\);') "doc_layout.cpp yields to Free
 $ino = Get-Content "$root\StickS3MathReader\StickS3MathReader.ino" -Raw
 Assert-True ($ino -match 'cfg\.output_power\s*=\s*false') "StickS3MathReader.ino keeps cfg.output_power = false"
 Assert-True ($ino -match 'heap_caps_malloc_extmem_enable\s*\(') "StickS3MathReader.ino routes large mallocs to PSRAM (heap_caps_malloc_extmem_enable)"
-Assert-True ($ino -match 'cfg\.internal_rtc\s*=\s*true') "StickS3MathReader.ino enables RX8130 hardware RTC (cfg.internal_rtc = true)"
+Assert-True ($ino -match 'cfg\.internal_rtc\s*=\s*false') "StickS3MathReader.ino disables RTC for lightweight boot/RAM (cfg.internal_rtc = false)"
+Assert-True ($ino -match 'Serial\.setRxBufferSize\s*\(\s*4096\s*\)') "StickS3MathReader.ino expands USB-C HWCDC RX buffer to 4096 B"
 
-# 4b. v3.6 PSRAM canvas + 24h auto-purge
+# 4b. v3.7 PSRAM canvas + 24h auto-purge + fast USB-C raw streaming
 Assert-True ($ui -match 'g_canvas\.setPsram\(true\)') "ui_app.cpp allocates g_canvas in PSRAM"
 $stor = Get-Content "$root\StickS3MathReader\storage.cpp" -Raw
-Assert-True ($stor -match 'purgeExpiredDocs') "storage.cpp implements purgeExpiredDocs (24h auto-purge)"
-Assert-True ($ui -match 'purgeExpiredDocs') "ui_app.cpp calls purgeExpiredDocs"
+$sp = Get-Content "$root\StickS3MathReader\serial_proto.cpp" -Raw
+Assert-True ($stor -match 'advanceDocAgesAndPurge') "storage.cpp implements advanceDocAgesAndPurge (24h uptime-age purge)"
+Assert-True ($ui -match 'advanceDocAgesAndPurge') "ui_app.cpp calls advanceDocAgesAndPurge"
+Assert-True ($sp -match 'bool\s+isReceivingRaw\s*\(') "serial_proto.cpp exposes isReceivingRaw()"
+Assert-True ($ui -match 'SerialProto::isReceivingRaw\(\)') "ui_app.cpp stays awake and fast-polls during raw USB-C transfers"
+Assert-True ($sp -match 'equalsIgnoreCase\("POWEROFF"\)') "serial_proto.cpp supports POWEROFF command"
+Assert-True ($ui -match 'M5\.Power\.powerOff\(\)') "ui_app.cpp invokes M5.Power.powerOff() for cool shutdown"
 
 # 4c. ble_link.cpp never free(g_rxBuf) inside a critical section
 $bl = Get-Content "$root\StickS3MathReader\ble_link.cpp" -Raw
@@ -69,13 +75,17 @@ $buildBody = Get-FuncBody $dl 'void\s+(DocLayout::)?build\s*\(\s*const\s+String&
 Assert-True ($buildBody -ne $null) "doc_layout.cpp defines DocLayout::build()"
 Assert-True ($buildBody -match 'delay\(1\)') "doc_layout.cpp DocLayout::build() calls delay(1) to feed watchdog"
 
-# 4e. Zero Chibi Pet symbols in firmware & Android sources
+# 4e. Zero Chibi Pet & zero RTC/time-sync symbols in firmware & Android sources
 $petPat = 'renderChibiPet|stepPetMovement|swShowPet|setPetEnabledOnS3|setPetEnabledOverUsb'
 $petFiles = @(Get-ChildItem "$root\StickS3MathReader" -Include *.cpp,*.h,*.ino -Recurse -File) +
             @(Get-ChildItem "$root\AndroidApp\src" -Include *.java -Recurse -File)
 $petHits = @($petFiles | Select-String -Pattern $petPat)
 foreach ($h in $petHits) { Write-Output "    pet symbol: $($h.Filename):$($h.LineNumber)" }
 Assert-True ($petHits.Count -eq 0) "Zero Chibi Pet symbols in firmware and Android sources"
+$rtcPat = 'M5\.Rtc|syncRtcTime|setTimeSyncCallback|syncTimeOverUsb|sendTimeBestEffort'
+$rtcHits = @($petFiles | Select-String -Pattern $rtcPat)
+foreach ($h in $rtcHits) { Write-Output "    rtc symbol: $($h.Filename):$($h.LineNumber)" }
+Assert-True ($rtcHits.Count -eq 0) "Zero RTC/time-sync symbols in firmware and Android sources"
 
 # 5. RemoteDebugBridge + MainActivity UI-thread safety
 $rdb = Get-Content "$root\AndroidApp\src\com\sticks3\companion\RemoteDebugBridge.java" -Raw
