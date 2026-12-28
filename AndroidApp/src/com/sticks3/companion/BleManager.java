@@ -1,8 +1,11 @@
 package com.sticks3.companion;
 
+import android.Manifest;
 import android.bluetooth.*;
 import android.bluetooth.le.*;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -32,8 +35,12 @@ public class BleManager {
         void onDocListReceived(long usedBytes, long totalBytes, List<String[]> docs);
     }
 
+    private static final String PREFS = "sticks3_prefs";
+    private static final String KEY_LAST_S3_MAC = "last_s3_mac";
+
     private final Context ctx;
     private final Listener listener;
+    private final SharedPreferences prefs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private BluetoothAdapter adapter;
     private BluetoothLeScanner scanner;
@@ -42,13 +49,20 @@ public class BleManager {
     private volatile boolean connected = false;
     private volatile boolean scanning = false;
     private volatile boolean manualDisconnect = false;
+    private volatile boolean backgroundAutoConnect = false;
+    private volatile boolean passiveConnecting = false;
+    private String lastDeviceMac = "";
     private int reconnectAttempts = 0;
     private static final int MAX_RECONNECT_ATTEMPTS = 5;
     private int mtuPayload = 20; // safe default until MTU callback succeeds
 
     private final Runnable reconnectTask = () -> {
         if (!manualDisconnect && !connected && !scanning) {
-            scanAndConnectInternal(true);
+            if (backgroundAutoConnect) {
+                startBackgroundStandby();
+            } else {
+                scanAndConnectInternal(true);
+            }
         }
     };
 
@@ -114,8 +128,127 @@ public class BleManager {
     public BleManager(Context ctx, Listener listener) {
         this.ctx = ctx.getApplicationContext();
         this.listener = listener;
+        this.prefs = this.ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.lastDeviceMac = this.prefs.getString(KEY_LAST_S3_MAC, "");
         BluetoothManager bm = (BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
         if (bm != null) adapter = bm.getAdapter();
+    }
+
+    public String getLastDeviceMac() {
+        return lastDeviceMac != null ? lastDeviceMac : "";
+    }
+
+    public boolean isBackgroundAutoConnect() {
+        return backgroundAutoConnect;
+    }
+
+    public void setBackgroundAutoConnect(boolean enabled) {
+        backgroundAutoConnect = enabled;
+        if (enabled) {
+            manualDisconnect = false;
+            if (!connected && !scanning && !passiveConnecting) {
+                startBackgroundStandby();
+            }
+        } else {
+            mainHandler.removeCallbacks(reconnectTask);
+            if (passiveConnecting && !connected) {
+                closePassiveGatt();
+            }
+        }
+    }
+
+    private boolean hasConnectPermission() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private boolean hasScanPermission() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+        }
+        return ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void closePassiveGatt() {
+        passiveConnecting = false;
+        BluetoothGatt g = gatt;
+        if (g != null && !connected) {
+            gatt = null;
+            try { g.disconnect(); g.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    public void onBluetoothStateChanged(boolean on) {
+        if (!on) {
+            connected = false;
+            passiveConnecting = false;
+            rxChar = null;
+            stopScan();
+            resetTxStateLocked(true);
+            BluetoothGatt g = gatt;
+            gatt = null;
+            if (g != null) {
+                try { g.close(); } catch (Throwable ignored) {}
+            }
+            postState("Bluetooth đang tắt", false);
+        } else if (backgroundAutoConnect && !manualDisconnect && !connected) {
+            mainHandler.removeCallbacks(reconnectTask);
+            mainHandler.postDelayed(reconnectTask, 600L);
+        }
+    }
+
+    public void startBackgroundStandby() {
+        if (connected) return;
+        if (adapter == null) {
+            postState("Thiết bị không hỗ trợ BLE", false);
+            return;
+        }
+        if (!adapter.isEnabled()) {
+            postState("Bật Bluetooth để tự nối", false);
+            return;
+        }
+        if (!hasConnectPermission()) {
+            postState("Thiếu quyền Bluetooth", false);
+            return;
+        }
+        stopScan();
+        if (lastDeviceMac != null && !lastDeviceMac.isEmpty() && BluetoothAdapter.checkBluetoothAddress(lastDeviceMac)) {
+            if (passiveConnecting && gatt != null) {
+                return;
+            }
+            closePassiveGatt();
+            try {
+                BluetoothDevice dev = adapter.getRemoteDevice(lastDeviceMac);
+                passiveConnecting = true;
+                gatt = dev.connectGatt(ctx, true, gattCb, BluetoothDevice.TRANSPORT_LE);
+                postState("Chờ bật S3 (tự nối nền)", false);
+                return;
+            } catch (Throwable ignored) {
+                passiveConnecting = false;
+            }
+        }
+        if (!hasScanPermission()) {
+            postState("Thiếu quyền quét BLE", false);
+            return;
+        }
+        scanner = adapter.getBluetoothLeScanner();
+        if (scanner == null) return;
+        try {
+            List<ScanFilter> filters = Collections.singletonList(
+                new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SVC_UUID)).build()
+            );
+            ScanSettings settings = new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                .build();
+            scanning = true;
+            scanner.startScan(filters, settings, scanCb);
+            postState("Đang chờ S3 lần đầu (nền)", false);
+        } catch (Throwable t) {
+            scanning = false;
+            postState("Lỗi quét BLE nền", false);
+        }
     }
 
     public boolean isConnected() {
@@ -126,12 +259,17 @@ public class BleManager {
         manualDisconnect = false;
         reconnectAttempts = 0;
         mainHandler.removeCallbacks(reconnectTask);
+        closePassiveGatt();
         scanAndConnectInternal(false);
     }
 
     private void scanAndConnectInternal(boolean isAutoRetry) {
         if (adapter == null || !adapter.isEnabled()) {
             postState("Bật Bluetooth để kết nối", false);
+            return;
+        }
+        if (!hasScanPermission() || !hasConnectPermission()) {
+            postState("Thiếu quyền Bluetooth", false);
             return;
         }
         if (connected) {
@@ -146,14 +284,25 @@ public class BleManager {
         }
         postState(isAutoRetry ? "Đang nối lại S3..." : "Đang tìm StickS3...", false);
         scanning = true;
-        ScanSettings settings = new ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build();
-        scanner.startScan(null, settings, scanCb);
+        try {
+            List<ScanFilter> filters = Collections.singletonList(
+                new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SVC_UUID)).build()
+            );
+            ScanSettings settings = new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build();
+            scanner.startScan(filters, settings, scanCb);
+        } catch (Throwable t) {
+            scanning = false;
+            postState("Lỗi quét BLE", false);
+            return;
+        }
         mainHandler.postDelayed(() -> {
             if (scanning && !connected) {
                 stopScan();
-                if (!manualDisconnect && reconnectAttempts < MAX_RECONNECT_ATTEMPTS && isAutoRetry) {
+                if (!manualDisconnect && backgroundAutoConnect) {
+                    startBackgroundStandby();
+                } else if (!manualDisconnect && reconnectAttempts < MAX_RECONNECT_ATTEMPTS && isAutoRetry) {
                     scheduleAutoReconnect();
                 } else {
                     postState("Không thấy StickS3", false);
@@ -173,6 +322,7 @@ public class BleManager {
     public void disconnect() {
         manualDisconnect = true;
         reconnectAttempts = 0;
+        passiveConnecting = false;
         mainHandler.removeCallbacks(reconnectTask);
         stopScan();
         resetTxStateLocked(false);
@@ -224,9 +374,16 @@ public class BleManager {
             if (matchUuid || TARGET_NAME.equals(name)) {
                 stopScan();
                 postState("Đang kết nối StickS3...", false);
+                String addr = dev.getAddress();
+                if (addr != null && BluetoothAdapter.checkBluetoothAddress(addr)) {
+                    lastDeviceMac = addr;
+                    prefs.edit().putString(KEY_LAST_S3_MAC, addr).apply();
+                }
+                closePassiveGatt();
                 if (gatt != null) {
                     try { gatt.close(); } catch (Exception ignored) {}
                 }
+                passiveConnecting = false;
                 gatt = dev.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE);
             }
         }
@@ -237,20 +394,35 @@ public class BleManager {
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connected = true;
+                passiveConnecting = false;
                 reconnectAttempts = 0;
                 mainHandler.removeCallbacks(reconnectTask);
+                try {
+                    String addr = g.getDevice() != null ? g.getDevice().getAddress() : null;
+                    if (addr != null && BluetoothAdapter.checkBluetoothAddress(addr)) {
+                        lastDeviceMac = addr;
+                        prefs.edit().putString(KEY_LAST_S3_MAC, addr).apply();
+                    }
+                } catch (Throwable ignored) {}
                 postState("Đang cấu hình BLE...", true);
                 g.requestMtu(517);
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connected = false;
+                passiveConnecting = false;
                 rxChar = null;
                 statusRequestedOnConnect = false;
                 if (gatt == g) gatt = null;
                 try { g.close(); } catch (Exception ignored) {}
                 resetTxStateLocked(true);
                 if (!manualDisconnect) {
-                    postState("Mất kết nối — đang nối lại...", false);
-                    scheduleAutoReconnect();
+                    if (backgroundAutoConnect) {
+                        postState("Mất kết nối — chờ bật S3", false);
+                        mainHandler.removeCallbacks(reconnectTask);
+                        mainHandler.postDelayed(reconnectTask, 1500L);
+                    } else {
+                        postState("Mất kết nối — đang nối lại...", false);
+                        scheduleAutoReconnect();
+                    }
                 } else {
                     postState("Đã ngắt kết nối", false);
                 }

@@ -94,6 +94,33 @@ Assert-True ($rdb -match 'isValidFwBin') "RemoteDebugBridge.java validates firmw
 
 $ma = Get-Content "$root\AndroidApp\src\com\sticks3\companion\MainActivity.java" -Raw
 Assert-True ($ma -match 'runUsbAction[\s\S]{0,1200}runOnUiThread') "MainActivity.java runUsbAction updates UI on main thread"
+Assert-True ($ma -match 'detachWebView') "MainActivity.java detaches shared WebView safely without killing background mode"
+
+# 5b. v3.8 Background BLE, Whitelist & Shizuku deep keep-alive checks
+$amx = Get-Content "$root\AndroidApp\AndroidManifest.xml" -Raw
+Assert-True ($amx -match 'FOREGROUND_SERVICE_CONNECTED_DEVICE') "AndroidManifest declares FOREGROUND_SERVICE_CONNECTED_DEVICE"
+Assert-True ($amx -match 'POST_NOTIFICATIONS') "AndroidManifest declares POST_NOTIFICATIONS"
+Assert-True ($amx -match 'RECEIVE_BOOT_COMPLETED') "AndroidManifest declares RECEIVE_BOOT_COMPLETED"
+Assert-True ($amx -match 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS') "AndroidManifest declares REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+Assert-True ($amx -match 'moe\.shizuku\.privileged\.api') "AndroidManifest queries Shizuku manager package"
+Assert-True ($amx -match 'rikka\.shizuku\.ShizukuProvider') "AndroidManifest registers ShizukuProvider"
+Assert-True ($amx -match 'StickS3BackgroundService[\s\S]{0,140}connectedDevice') "AndroidManifest registers StickS3BackgroundService as connectedDevice"
+Assert-True ($amx -match 'SystemBootReceiver') "AndroidManifest registers SystemBootReceiver"
+
+$bmj = Get-Content "$root\AndroidApp\src\com\sticks3\companion\BleManager.java" -Raw
+Assert-True ($bmj -match 'KEY_LAST_S3_MAC') "BleManager.java persists last StickS3 MAC"
+Assert-True ($bmj -match 'connectGatt\(ctx,\s*true,\s*gattCb') "BleManager.java uses GATT autoConnect=true for background standby"
+
+$szb = Get-Content "$root\AndroidApp\src\com\sticks3\companion\ShizukuBridge.java" -Raw
+Assert-True ($szb -match 'attachApplicationV13') "ShizukuBridge.java implements attachApplicationV13 handshake"
+Assert-True ($szb -match 'deviceidle whitelist') "ShizukuBridge.java manages Doze deviceidle whitelist"
+Assert-True ($szb -match 'RUN_ANY_IN_BACKGROUND') "ShizukuBridge.java manages AppOps RUN_ANY_IN_BACKGROUND"
+Assert-True ($szb -match 'restrict-background-whitelist') "ShizukuBridge.java manages NetPolicy restrict-background-whitelist"
+
+$core = Get-Content "$root\AndroidApp\src\com\sticks3\companion\StickS3Core.java" -Raw
+Assert-True ($core -match 'onRenderProcessGone') "StickS3Core.java recovers from WebView renderer kill"
+$coreCode = (Get-Content "$root\AndroidApp\src\com\sticks3\companion\StickS3Core.java" | Where-Object { $_ -notmatch '^\s*(//|\*|/\*)' }) -join "`n"
+Assert-True ($coreCode -notmatch '\.setCookie\(') "StickS3Core.java never calls CookieManager.setCookie()"
 
 # 6. AiSessionCache.java cookie DB safety (ignore comments)
 $ascCode = (Get-Content "$root\AndroidApp\src\com\sticks3\companion\AiSessionCache.java" | Where-Object { $_ -notmatch '^\s*(//|\*|/\*)' }) -join "`n"
@@ -110,6 +137,13 @@ $scanFiles = @(
   "$root\AndroidApp\src\com\sticks3\companion\GlassIcons.java",
   "$root\AndroidApp\src\com\sticks3\companion\WallpaperCropView.java",
   "$root\AndroidApp\src\com\sticks3\companion\MainActivity.java",
+  "$root\AndroidApp\src\com\sticks3\companion\StickS3Core.java",
+  "$root\AndroidApp\src\com\sticks3\companion\StickS3BackgroundService.java",
+  "$root\AndroidApp\src\com\sticks3\companion\SystemBootReceiver.java",
+  "$root\AndroidApp\src\com\sticks3\companion\ShizukuBridge.java",
+  "$root\AndroidApp\src\com\sticks3\companion\BackgroundWhitelistHelper.java",
+  "$root\AndroidApp\src\rikka\shizuku\ShizukuProvider.java",
+  "$root\AndroidApp\src\moe\shizuku\api\BinderContainer.java",
   "$root\AndroidApp\assets\hot\manifest.json",
   "$root\AndroidApp\assets\hot\config.json"
 )

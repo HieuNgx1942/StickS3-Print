@@ -1,8 +1,8 @@
 {
-  "hotVersion": 11,
+  "hotVersion": 12,
   "minNativeVersion": 2,
-  "latestNativeVersion": 16,
-  "changelog": "v3.7: Tăng bộ đệm nhận USB-C Serial lên 4096 B + giữ thức khi truyền raw (hết lỗi timeout >30 KB), bỏ hẳn đồng hồ RTC/time cho nhẹ RAM và boot nhanh hơn, giữ tự xoá tài liệu 24h theo tuổi file và AOD pin tĩnh tối giản.",
+  "latestNativeVersion": 17,
+  "changelog": "v3.8: Kết nối nền BLE tự động (Foreground Service connectedDevice + autoConnect theo MAC đã lưu), công tắc bật/tắt chạy ngầm và Whitelist pin/ROM nội địa, tích hợp Shizuku can thiệp sâu (Doze/AppOps/Standby Bucket/NetPolicy) để giữ app & AI WebView chạy nền ổn định.",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

@@ -69,7 +69,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class MainActivity extends Activity implements BleManager.Listener {
+public class MainActivity extends Activity implements StickS3Core.UiBridge {
     private static final int REQ_PERM           = 101;
     private static final int REQ_SPEECH         = 102;
     private static final int REQ_DOC            = 103;
@@ -79,22 +79,15 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private static final int REQ_IMPORT_SESSION = 107;
     private static final int REQ_WALLPAPER      = 108;
 
-    private static final String PREFS = "sticks3_prefs";
-    private static final String KEY_AUTO_MODE     = "auto_mode";
-    private static final String KEY_AUTO_PUSH_WEB = "auto_push_web";
-    private static final String KEY_VOICE_ROUTE   = "voice_route";
-    private static final String KEY_KEEP_SCREEN   = "keep_screen";
-    private static final String KEY_AI_SITE       = "ai_site";
+    private static final int MAX_DOC_BYTES = StickS3Core.MAX_DOC_BYTES;
 
-    private static final int MAX_DOC_BYTES = 395000;
-
+    private StickS3Core core;
     private BleManager ble;
     private UsbStickS3 usbHelper;
     private RemoteDebugBridge remoteBridge;
     private HotUpdater hotUpdater;
     private JSONObject hotConfig = new JSONObject();
     private SharedPreferences prefs;
-    private PowerManager.WakeLock wakeLock;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private View vStatusDot;
@@ -105,12 +98,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private View[] tabViews = new View[4];
 
     // Tab 0: AI
-    private WebView webView;
-    private boolean saveWebToFlash = false;
+    private FrameLayout webViewHost;
     private TextView tvWebInfo;
-    private Uri pendingAutoUploadUri = null;
     private ValueCallback<Uri[]> webFileCallback = null;
-    private long lastSessionBackupMs = 0L;
 
     // Tab 1: Tài liệu
     private TextView tvDocFile;
@@ -121,7 +111,6 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private GlassUi.GlassBar s3StorageBar;
     private LinearLayout s3FileListBox;
     private List<String[]> lastS3Docs = new ArrayList<>();
-    private boolean pendingSaveDocRefresh = false;
 
     // Tab 2: Giọng nói
     private TextView tvVoiceStatus;
@@ -130,14 +119,15 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private EditText etQuery;
     private TextView tvSearchStatus;
     private EditText etPasteTitle, etPasteBody;
-    private boolean savePasteToFlash = false;
-    private File lastWavFile;
-    private short[] lastPcm;
-    private int lastSampleRate = 16000;
     private MediaPlayer mediaPlayer;
 
     // Tab 3: Hệ thống
     private Switch swAutoMode;
+    private Switch swBgService;
+    private Switch swWhitelist;
+    private Switch swShizukuMode;
+    private boolean updatingBgSwitches = false;
+    private TextView tvBgWhitelistStatus;
     private Spinner spAiSite;
     private Spinner spVoiceRoute;
     private Switch swKeepScreen;
@@ -151,23 +141,10 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private String pendingApkUrl = null;
 
     private int speechTarget = 0; // 0 = AI tab, 1 = Wiki search
-    private boolean autoModeEnabled = true;
-    private boolean autoPushWeb = true;
-    private int voiceRoute = 0;
-    private int aiSite = 0;
-    private boolean keepScreenOn = true;
-    private String lastRecognizedQuery = "";
-    private volatile boolean voiceStreamingActive = false;
-    private final AtomicBoolean partialSttBusy = new AtomicBoolean(false);
-    private String lastSentCaption = "";
-    private int lastBatPct = -1;
-    private boolean lastBatCharging = false;
 
     private volatile boolean usbActionBusy = false;
     private AlertDialog usbProgressDialog = null;
     private TextView usbProgressMsg = null;
-    private String lastGeminiDoneSig = "";
-    private long lastGeminiDoneAt = 0L;
 
     private void setTopAiStatus(String msg) {
         if (msg == null || msg.isEmpty()) return;
@@ -184,15 +161,16 @@ public class MainActivity extends Activity implements BleManager.Listener {
         }
         if (tvStatus == null) return;
         if (ble != null && ble.isConnected()) {
-            if (lastBatPct >= 0) {
-                tvStatus.setText("Pin " + lastBatPct + "%" + (lastBatCharging ? " • đang sạc" : ""));
+            if (core.lastBatPct >= 0) {
+                tvStatus.setText("Pin " + core.lastBatPct + "%" + (core.lastBatCharging ? " • đang sạc" : ""));
             } else {
                 tvStatus.setText("Đã kết nối");
             }
             tvStatus.setTextColor(GlassUi.C_OK);
             if (vStatusDot != null) vStatusDot.setBackground(GlassUi.statusDot(this, GlassUi.C_OK));
         } else {
-            tvStatus.setText("Chưa kết nối");
+            String msg = core != null ? core.lastBleStateMsg : "Chưa kết nối";
+            tvStatus.setText(msg);
             tvStatus.setTextColor(GlassUi.C_MUTED);
             if (vStatusDot != null) vStatusDot.setBackground(GlassUi.statusDot(this, GlassUi.C_SUBTLE));
         }
@@ -213,26 +191,12 @@ public class MainActivity extends Activity implements BleManager.Listener {
             } catch (Throwable ignored) {}
             if (prevHandler != null) prevHandler.uncaughtException(t, ex);
         });
-        prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        autoModeEnabled = prefs.getBoolean(KEY_AUTO_MODE, true);
-        autoPushWeb = prefs.getBoolean(KEY_AUTO_PUSH_WEB, true);
-        voiceRoute = prefs.getInt(KEY_VOICE_ROUTE, 0);
-        aiSite = prefs.getInt(KEY_AI_SITE, 0);
-        keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN, true);
 
-        hotUpdater = new HotUpdater(this);
-        hotConfig = hotUpdater.loadConfig();
-
-        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        if (pm != null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StickS3:VoiceAI");
-            wakeLock.setReferenceCounted(false);
-        }
-
-        // Restore raw WebView cookie DB (only if missing or queued import) BEFORE creating WebView!
-        AiSessionCache.restoreDbIfMissingBeforeWebView(this);
-
-        ble = new BleManager(this, this);
+        core = StickS3Core.get(this);
+        prefs = core.getPrefs();
+        hotUpdater = core.getHotUpdater();
+        hotConfig = core.getHotConfig();
+        ble = core.getBle();
         usbHelper = new UsbStickS3(this);
         remoteBridge = new RemoteDebugBridge(this, usbHelper, ble, (running, msg) -> {
             if (tvBridgeStatus != null) {
@@ -253,6 +217,11 @@ public class MainActivity extends Activity implements BleManager.Listener {
         });
 
         buildUi();
+        core.attachUi(this);
+        if (webViewHost != null) {
+            core.attachWebView(this, webViewHost);
+        }
+        syncUiFromCore();
         applyKeepScreenFlag();
         requestNeededPermissions();
         handleIncomingIntent(getIntent());
@@ -263,14 +232,52 @@ public class MainActivity extends Activity implements BleManager.Listener {
             checkForUpdates(savedUrl, true);
         }
 
-        // Pre-warm offline Vietnamese STT model cleanly
-        mainHandler.postDelayed(() -> LocalSttEngine.warmUpAsync(this), 1800);
+        // Start foreground service if user left background mode ON & BLE permissions granted
+        if (core.isBackgroundEnabled() && StickS3BackgroundService.hasBlePermissions(this)) {
+            StickS3BackgroundService.startIfAllowed(this);
+        }
+    }
+
+    private void syncUiFromCore() {
+        onBleState(core.lastBleStateMsg, core.lastBleConnected);
+        if (core.lastBatPct >= 0 && ble.isConnected()) {
+            onBattery(core.lastBatPct, core.lastBatCharging);
+        }
+        if (tvWebInfo != null && core.lastWebInfo != null && !core.lastWebInfo.isEmpty()) {
+            tvWebInfo.setText(core.lastWebInfo);
+        }
+        if (tvVoiceStatus != null && core.lastVoiceStatus != null && !core.lastVoiceStatus.isEmpty()) {
+            tvVoiceStatus.setText(core.lastVoiceStatus);
+        }
+        if (core.lastWavFile != null && core.lastWavFile.exists()) {
+            if (btnPlayVoice != null) btnPlayVoice.setEnabled(true);
+            if (btnTranscribeLast != null && core.lastPcm != null && core.lastPcm.length >= 1600) {
+                btnTranscribeLast.setEnabled(true);
+            }
+        }
+        if (etQuery != null && core.lastRecognizedQuery != null && !core.lastRecognizedQuery.isEmpty()) {
+            etQuery.setText(core.lastRecognizedQuery);
+        }
+        if (core.lastAiBody != null && !core.lastAiBody.isEmpty()) {
+            if (etPasteTitle != null) etPasteTitle.setText(core.lastAiTitle);
+            if (etPasteBody != null) etPasteBody.setText(core.lastAiBody);
+        }
+        refreshBgWhitelistCard();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webViewHost != null && core != null) {
+            core.attachWebView(this, webViewHost);
+        }
+        refreshBgWhitelistCard();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        AiSessionCache.backupNow(this, webView, null);
+        AiSessionCache.backupNow(this, null, null);
     }
 
     @Override
@@ -289,45 +296,28 @@ public class MainActivity extends Activity implements BleManager.Listener {
     @Override
     protected void onDestroy() {
         AiSessionCache.flushCookiesOnly();
-        releaseWakeLock();
         stopAudio();
         if (remoteBridge != null) remoteBridge.stop();
         if (usbProgressDialog != null) {
             try { usbProgressDialog.dismiss(); } catch (Exception ignored) {}
             usbProgressDialog = null;
         }
-        if (ble != null) ble.disconnect();
-        if (usbHelper != null) usbHelper.close();
-        if (webView != null) {
-            try {
-                ViewGroup p = (ViewGroup) webView.getParent();
-                if (p != null) p.removeView(webView);
-                webView.destroy();
-            } catch (Exception ignored) {}
-            webView = null;
+        if (core != null) {
+            core.detachWebView(this);
+            core.detachUi(this);
+            if (!core.isBackgroundEnabled() && !isChangingConfigurations()) {
+                core.releaseWakeLock();
+                ble.disconnect();
+                core.destroyWebViewNow();
+            }
         }
+        if (usbHelper != null) usbHelper.close();
         mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
-    private void acquireWakeLock() {
-        try {
-            if (wakeLock != null && !wakeLock.isHeld()) {
-                wakeLock.acquire(90_000L);
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void releaseWakeLock() {
-        try {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
-            }
-        } catch (Exception ignored) {}
-    }
-
     private void applyKeepScreenFlag() {
-        if (keepScreenOn) {
+        if (core != null && core.isKeepScreenOn()) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -345,11 +335,27 @@ public class MainActivity extends Activity implements BleManager.Listener {
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
                 perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                perms.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             perms.add(Manifest.permission.RECORD_AUDIO);
 
         if (!perms.isEmpty()) {
             requestPermissions(perms.toArray(new String[0]), REQ_PERM);
+        } else {
+            startBleOrBgService();
+        }
+    }
+
+    private void startBleOrBgService() {
+        if (core.isBackgroundEnabled() && StickS3BackgroundService.hasBlePermissions(this)) {
+            StickS3BackgroundService.startIfAllowed(this);
+            ble.setBackgroundAutoConnect(true);
+            if (!ble.isConnected()) {
+                ble.scanAndConnect();
+            }
         } else {
             ble.scanAndConnect();
         }
@@ -358,7 +364,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
         if (req == REQ_PERM) {
-            ble.scanAndConnect();
+            startBleOrBgService();
+            refreshBgWhitelistCard();
         }
     }
 
@@ -497,8 +504,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
         }
         if (idx == 1 && isS3Available()) {
             refreshS3DocList();
-        } else if (idx == 3 && tvSessionInfo != null) {
-            tvSessionInfo.setText(AiSessionCache.getCacheSummary(this));
+        } else if (idx == 3) {
+            if (tvSessionInfo != null) tvSessionInfo.setText(AiSessionCache.getCacheSummary(this));
+            refreshBgWhitelistCard();
         }
     }
 
@@ -508,129 +516,21 @@ public class MainActivity extends Activity implements BleManager.Listener {
 
     // Unified output pipeline: BLE primary, USB-C OTG automatic fallback
     private void pushToStickS3(String title, String rawMarkdown, boolean save) {
-        String md = OfficeConverter.normalizeLatex(rawMarkdown);
-        if (md.isEmpty()) {
-            toast("Nội dung trống");
-            return;
-        }
-        String safeTitle = (title == null || title.trim().isEmpty()) ? "StickS3" : title.trim();
-        byte[] utf8 = md.getBytes(StandardCharsets.UTF_8);
-        if (utf8.length > MAX_DOC_BYTES) {
-            int end = MAX_DOC_BYTES;
-            while (end > 0 && (utf8[end] & 0xC0) == 0x80) end--;
-            md = new String(utf8, 0, end, StandardCharsets.UTF_8);
-            utf8 = md.getBytes(StandardCharsets.UTF_8);
-            toast("Vượt 395 KB — tự cắt phần đầu");
-        }
-        String kb = String.format(Locale.ROOT, "%.1f", utf8.length / 1024.0);
-
-        if (ble != null && ble.isConnected()) {
-            pendingSaveDocRefresh = save;
-            String msg = "Đang gửi " + safeTitle + " (" + kb + " KB)...";
-            if (tvDocFile != null) tvDocFile.setText(msg);
-            if (tvWebInfo != null) tvWebInfo.setText(msg);
-            ble.sendText(safeTitle, md, save);
-            return;
-        }
-        if (usbHelper != null && usbHelper.hasConnectedStickS3()) {
-            final String fTitle = safeTitle;
-            final String fMd = md;
-            String msg = "Gửi USB-C " + fTitle + " (" + kb + " KB)...";
-            if (tvDocFile != null) tvDocFile.setText(msg);
-            if (tvWebInfo != null) tvWebInfo.setText(msg);
-            usbHelper.sendDocOverUsb(fTitle, fMd, save, new UsbStickS3.Callback() {
-                @Override public void onProgress(String p) {
-                    if (tvDocFile != null) tvDocFile.setText(p);
-                    if (tvWebInfo != null) tvWebInfo.setText(p);
-                }
-                @Override public void onDone(boolean ok, String summary, String log) {
-                    if (tvDocFile != null) tvDocFile.setText(summary);
-                    if (tvWebInfo != null) tvWebInfo.setText(summary);
-                    if (tvSearchStatus != null) tvSearchStatus.setText(summary);
-                    toast(summary);
-                    if (ok && save) {
-                        mainHandler.postDelayed(MainActivity.this::refreshS3DocList, 600);
-                    }
-                }
-            });
-            return;
-        }
-        String err = "Chưa kết nối S3 (BLE hoặc USB-C)";
-        if (tvDocFile != null) tvDocFile.setText(err);
-        if (tvWebInfo != null) tvWebInfo.setText(err);
-        if (tvSearchStatus != null) tvSearchStatus.setText(err);
-        toast(err);
+        core.pushToStickS3(title, rawMarkdown, save, usbHelper);
     }
 
     // =========================================================================
-    // Tab 0: AI Web
+    // Tab 0: AI Web (hosted inside FrameLayout backed by persistent StickS3Core WebView)
     // =========================================================================
     @SuppressLint("SetJavaScriptEnabled")
     private View buildAiTab() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
 
-        webView = new WebView(this);
-        webView.setLayoutParams(new LinearLayout.LayoutParams(
+        webViewHost = new FrameLayout(this);
+        webViewHost.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setDatabaseEnabled(true);
-        ws.setLoadWithOverviewMode(true);
-        ws.setUseWideViewPort(true);
-        ws.setAllowFileAccess(true);
-        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        String ua = ws.getUserAgentString().replace("; wv", "").replace("Version/4.0 ", "");
-        ws.setUserAgentString(ua);
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
-
-        webView.addJavascriptInterface(new GeminiJsBridge(), "StickS3Bridge");
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView wv, ValueCallback<Uri[]> filePathCallback, FileChooserParams params) {
-                if (pendingAutoUploadUri != null) {
-                    Uri u = pendingAutoUploadUri;
-                    pendingAutoUploadUri = null;
-                    filePathCallback.onReceiveValue(new Uri[]{u});
-                    return true;
-                }
-                if (webFileCallback != null) {
-                    webFileCallback.onReceiveValue(null);
-                }
-                webFileCallback = filePathCallback;
-                try {
-                    startActivityForResult(params.createIntent(), REQ_WEB_FILE);
-                    return true;
-                } catch (Exception e) {
-                    webFileCallback = null;
-                    return false;
-                }
-            }
-        });
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return false;
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                injectHotBridge();
-                long now = System.currentTimeMillis();
-                if (now - lastSessionBackupMs > 25000L) {
-                    lastSessionBackupMs = now;
-                    AiSessionCache.backupNow(MainActivity.this, view, (ok, summary) -> {
-                        if (tvSessionInfo != null) tvSessionInfo.setText(summary);
-                    });
-                }
-            }
-        });
-
-        // One-time cleanup of duplicate cookies from v3.0 before loading Google/Gemini
-        AiSessionCache.cleanupLegacyCorruptCookiesOnce(this, () -> webView.loadUrl(getAiSiteUrl(aiSite)));
-        box.addView(webView);
+        box.addView(webViewHost);
 
         // Floating 2-tier Glass Dock (clean, uncluttered)
         LinearLayout dock = new LinearLayout(this);
@@ -649,19 +549,13 @@ public class MainActivity extends Activity implements BleManager.Listener {
         tvWebInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tier1.addView(tvWebInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView pillAuto = GlassUi.pillToggle(this, "Tự gửi", autoPushWeb, ch -> {
-            autoPushWeb = ch;
-            prefs.edit().putBoolean(KEY_AUTO_PUSH_WEB, ch).apply();
-            if (webView != null) {
-                webView.evaluateJavascript("if(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + ch + ");", null);
-            }
-        });
+        TextView pillAuto = GlassUi.pillToggle(this, "Tự gửi", core.isAutoPushWeb(), ch -> core.setAutoPushWeb(ch));
         LinearLayout.LayoutParams p1Lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         p1Lp.leftMargin = dp(8);
         tier1.addView(pillAuto, p1Lp);
 
-        TextView pillSave = GlassUi.pillToggle(this, "Lưu", saveWebToFlash, ch -> saveWebToFlash = ch);
+        TextView pillSave = GlassUi.pillToggle(this, "Lưu", core.isSaveWebToFlash(), ch -> core.setSaveWebToFlash(ch));
         LinearLayout.LayoutParams p2Lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         p2Lp.leftMargin = dp(6);
@@ -684,7 +578,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
             i.setType("*/*");
             startActivityForResult(i, REQ_AI_FILE);
         }), rowBtnLp(0.95f, 40, 4, 4));
-        tier2.addView(GlassUi.primaryBtn(this, "Gửi S3", GlassIcons.Kind.SEND, this::extractGeminiAndSend), rowBtnLp(1.1f, 40, 4, 0));
+        tier2.addView(GlassUi.primaryBtn(this, "Gửi S3", GlassIcons.Kind.SEND, () -> core.extractGeminiAndSend(usbHelper)), rowBtnLp(1.1f, 40, 4, 0));
 
         dock.addView(tier2);
         box.addView(dock);
@@ -789,14 +683,14 @@ public class MainActivity extends Activity implements BleManager.Listener {
         btnPlayVoice.setEnabled(false);
         row1.addView(btnPlayVoice, rowBtnLp(0.9f, 42, 4, 4));
         btnTranscribeLast = GlassUi.secondaryBtn(this, "Dịch", GlassIcons.Kind.TEXT, () -> {
-            if (lastPcm == null || lastPcm.length < 1600) {
+            if (core.lastPcm == null || core.lastPcm.length < 1600) {
                 toast("Chưa có bản ghi");
                 return;
             }
             tvVoiceStatus.setText("Đang dịch offline...");
-            LocalSttEngine.transcribe(this, lastPcm, lastSampleRate, new LocalSttEngine.Callback() {
+            LocalSttEngine.transcribe(this, core.lastPcm, core.lastSampleRate, new LocalSttEngine.Callback() {
                 @Override public void onResult(String text) {
-                    lastRecognizedQuery = text;
+                    core.lastRecognizedQuery = text;
                     etQuery.setText(text);
                     etPasteTitle.setText("Ghi_am");
                     etPasteBody.setText(text);
@@ -842,9 +736,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
         row3.setOrientation(LinearLayout.HORIZONTAL);
         row3.setGravity(Gravity.CENTER_VERTICAL);
         row3.setPadding(0, dp(12), 0, 0);
-        row3.addView(GlassUi.pillToggle(this, "Lưu Flash", savePasteToFlash, ch -> savePasteToFlash = ch));
+        row3.addView(GlassUi.pillToggle(this, "Lưu Flash", core.isSavePasteToFlash(), ch -> core.setSavePasteToFlash(ch)));
         row3.addView(GlassUi.primaryBtn(this, "Gửi S3", GlassIcons.Kind.SEND, () ->
-            pushToStickS3(etPasteTitle.getText().toString(), etPasteBody.getText().toString(), savePasteToFlash)), rowBtnLp(1f, 42, 10, 0));
+            pushToStickS3(etPasteTitle.getText().toString(), etPasteBody.getText().toString(), core.isSavePasteToFlash())), rowBtnLp(1f, 42, 10, 0));
         c2.addView(row3);
         col.addView(c2);
 
@@ -865,31 +759,23 @@ public class MainActivity extends Activity implements BleManager.Listener {
         col.addView(GlassUi.sectionLabel(this, "Cài đặt chung"));
         LinearLayout c1 = GlassUi.card(this, null);
 
-        swAutoMode = GlassUi.glassSwitch(this, "Tự hỏi AI & gửi S3", autoModeEnabled);
-        swAutoMode.setOnCheckedChangeListener((b, ch) -> {
-            autoModeEnabled = ch;
-            prefs.edit().putBoolean(KEY_AUTO_MODE, ch).apply();
-        });
+        swAutoMode = GlassUi.glassSwitch(this, "Tự hỏi AI & gửi S3", core.isAutoModeEnabled());
+        swAutoMode.setOnCheckedChangeListener((b, ch) -> core.setAutoModeEnabled(ch));
         c1.addView(swAutoMode);
         c1.addView(GlassUi.divider(this));
 
-        swKeepScreen = GlassUi.glassSwitch(this, "Giữ sáng màn hình", keepScreenOn);
+        swKeepScreen = GlassUi.glassSwitch(this, "Giữ sáng màn hình", core.isKeepScreenOn());
         swKeepScreen.setOnCheckedChangeListener((b, ch) -> {
-            keepScreenOn = ch;
-            prefs.edit().putBoolean(KEY_KEEP_SCREEN, ch).apply();
+            core.setKeepScreenOn(ch);
             applyKeepScreenFlag();
         });
         c1.addView(swKeepScreen);
         c1.addView(GlassUi.divider(this));
 
-        spAiSite = makeGlassSpinner(new String[]{"Gemini Web", "ChatGPT", "Duck.ai"}, aiSite, pos -> {
-            if (pos != aiSite) {
-                aiSite = pos;
-                prefs.edit().putInt(KEY_AI_SITE, pos).apply();
-                if (webView != null) {
-                    webView.loadUrl(getAiSiteUrl(pos));
-                    toast("Trang AI: " + new String[]{"Gemini Web", "ChatGPT", "Duck.ai"}[pos]);
-                }
+        spAiSite = makeGlassSpinner(new String[]{"Gemini Web", "ChatGPT", "Duck.ai"}, core.getAiSite(), pos -> {
+            if (pos != core.getAiSite()) {
+                core.loadAiSite(pos);
+                toast("Trang AI: " + new String[]{"Gemini Web", "ChatGPT", "Duck.ai"}[pos]);
             }
         });
         c1.addView(GlassUi.settingRow(this, "Trang AI", spAiSite));
@@ -900,12 +786,100 @@ public class MainActivity extends Activity implements BleManager.Listener {
             "STT -> S3",
             "STT -> Wiki -> S3",
             "WAV -> Gemini"
-        }, voiceRoute, pos -> {
-            voiceRoute = pos;
-            prefs.edit().putInt(KEY_VOICE_ROUTE, pos).apply();
-        });
+        }, core.getVoiceRoute(), pos -> core.setVoiceRoute(pos));
         c1.addView(GlassUi.settingRow(this, "Xử lý mic S3", spVoiceRoute));
         col.addView(c1);
+
+        // Card 1a: Chạy nền & Whitelist (BLE auto-connect + Android/OEM Whitelist + Shizuku)
+        col.addView(GlassUi.sectionLabel(this, "Chạy nền & Whitelist"));
+        LinearLayout cBg = GlassUi.card(this, null);
+        tvBgWhitelistStatus = GlassUi.text(this, "Đang kiểm tra...", 11.3f, GlassUi.C_MUTED, false);
+        cBg.addView(tvBgWhitelistStatus);
+        cBg.addView(GlassUi.divider(this));
+
+        swBgService = GlassUi.glassSwitch(this, "Chạy nền BLE & AI", core.isBackgroundEnabled());
+        swBgService.setOnCheckedChangeListener((b, ch) -> {
+            if (updatingBgSwitches) return;
+            core.setBackgroundEnabled(ch);
+            if (ch) {
+                if (!StickS3BackgroundService.hasBlePermissions(this)) {
+                    requestNeededPermissions();
+                    toast("Hãy cấp quyền Bluetooth để chạy nền");
+                } else {
+                    boolean started = StickS3BackgroundService.startIfAllowed(this);
+                    ble.setBackgroundAutoConnect(true);
+                    toast(started ? "Đã bật kết nối nền BLE" : "Chưa bật được dịch vụ nền");
+                }
+            } else {
+                ble.setBackgroundAutoConnect(false);
+                StickS3BackgroundService.stopService(this);
+                toast("Đã tắt chạy nền");
+            }
+            refreshBgWhitelistCard();
+        });
+        cBg.addView(swBgService);
+        cBg.addView(GlassUi.divider(this));
+
+        swWhitelist = GlassUi.glassSwitch(this, "Whitelist giữ chạy nền", core.isWhitelistEnabled());
+        swWhitelist.setOnCheckedChangeListener((b, ch) -> {
+            if (updatingBgSwitches) return;
+            core.setWhitelistEnabled(ch);
+            if (ch) {
+                if (core.isShizukuModeEnabled() && ShizukuBridge.hasPermission()) {
+                    ShizukuBridge.applyDeepWhitelist(this, (ok, summary, detail) -> {
+                        toast(summary);
+                        refreshBgWhitelistCard();
+                    });
+                } else {
+                    BackgroundWhitelistHelper.requestIgnoreBatteryOptimization(this);
+                    toast("Chọn Không hạn chế pin cho StickS3 AI");
+                }
+            } else {
+                if (core.isShizukuModeEnabled() && ShizukuBridge.hasPermission()) {
+                    ShizukuBridge.removeDeepWhitelist(this, (ok, summary, detail) -> {
+                        toast(summary);
+                        refreshBgWhitelistCard();
+                    });
+                } else {
+                    BackgroundWhitelistHelper.openBatterySettings(this);
+                    toast("Bạn có thể bật lại tối ưu pin tại cài đặt");
+                }
+            }
+            refreshBgWhitelistCard();
+        });
+        cBg.addView(swWhitelist);
+        cBg.addView(GlassUi.divider(this));
+
+        swShizukuMode = GlassUi.glassSwitch(this, "Dùng Shizuku can thiệp sâu", core.isShizukuModeEnabled());
+        swShizukuMode.setOnCheckedChangeListener((b, ch) -> {
+            if (updatingBgSwitches) return;
+            core.setShizukuModeEnabled(ch);
+            if (ch) {
+                if (!ShizukuBridge.isInstalled(this)) {
+                    toast("Máy chưa cài Shizuku");
+                } else if (!ShizukuBridge.isBinderAlive()) {
+                    toast("Hãy mở Shizuku và bấm Bắt đầu");
+                } else if (!ShizukuBridge.hasPermission()) {
+                    ShizukuBridge.requestPermission(ShizukuBridge.REQ_CODE_PERM);
+                    toast("Đang xin quyền Shizuku...");
+                } else if (core.isWhitelistEnabled()) {
+                    ShizukuBridge.applyDeepWhitelist(this, (ok, summary, detail) -> {
+                        toast(summary);
+                        refreshBgWhitelistCard();
+                    });
+                }
+            }
+            refreshBgWhitelistCard();
+        });
+        cBg.addView(swShizukuMode);
+
+        LinearLayout bgBtnRow = new LinearLayout(this);
+        bgBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        bgBtnRow.setPadding(0, dp(10), 0, 0);
+        bgBtnRow.addView(GlassUi.primaryBtn(this, "Shizuku", GlassIcons.Kind.SHIELD, this::onShizukuSmartClick), rowBtnLp(1.05f, 40, 0, 4));
+        bgBtnRow.addView(GlassUi.secondaryBtn(this, "Quyền máy", GlassIcons.Kind.SETTINGS, this::showBgPermissionsDialog), rowBtnLp(1.05f, 40, 4, 0));
+        cBg.addView(bgBtnRow);
+        col.addView(cBg);
 
         // Card 1b: Màn hình chờ & AOD (ảnh nền S3)
         col.addView(GlassUi.sectionLabel(this, "Màn hình chờ & AOD"));
@@ -952,7 +926,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
         sRow1.setOrientation(LinearLayout.HORIZONTAL);
         sRow1.setPadding(0, dp(10), 0, 0);
         sRow1.addView(GlassUi.primaryBtn(this, "Lưu phiên", GlassIcons.Kind.SAVE, () ->
-            AiSessionCache.backupNow(this, webView, (ok, summary) -> {
+            AiSessionCache.backupNow(this, null, (ok, summary) -> {
                 tvSessionInfo.setText(summary);
                 toast("Đã lưu DB cookie");
             })), rowBtnLp(1f, 40, 0, 4));
@@ -962,7 +936,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
                 .setMessage("Dùng khi Google báo lỗi cookie để đăng nhập lại sạch.")
                 .setPositiveButton("Xoá", (d, w) -> AiSessionCache.clearAllCookies(this, () -> {
                     tvSessionInfo.setText(AiSessionCache.getCacheSummary(this));
-                    if (webView != null) webView.loadUrl(getAiSiteUrl(aiSite));
+                    core.loadAiSite(core.getAiSite());
                     toast("Đã xoá sạch cookie");
                 }))
                 .setNegativeButton("Huỷ", null)
@@ -1012,7 +986,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
             hotUpdater.resetHotToDefault();
             hotUpdater.setUpdateUrl(HotUpdater.DEFAULT_OTA_URL);
             etUpdateUrl.setText(HotUpdater.DEFAULT_OTA_URL);
-            hotConfig = hotUpdater.loadConfig();
+            core.reloadHotConfig();
+            hotConfig = core.getHotConfig();
             injectHotBridge();
             refreshVersionLabel();
             tvUpdateStatus.setText("Đã đặt lại mặc định");
@@ -1127,7 +1102,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
         hotUpdater.checkAndUpdate(url, new HotUpdater.UpdateCallback() {
             @Override
             public void onHotUpdated(int hotVer, String changelog, boolean apkAvail, String apkUrl, int latestNative) {
-                hotConfig = hotUpdater.loadConfig();
+                core.reloadHotConfig();
+                hotConfig = core.getHotConfig();
                 injectHotBridge();
                 refreshVersionLabel();
                 tvUpdateStatus.setText("Đã cập nhật Hot v" + hotVer);
@@ -1503,188 +1479,112 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     // =========================================================================
-    // Hot-Injected AI Web JS Bridge
+    // Background BLE, Whitelist & Shizuku Helpers
     // =========================================================================
-    private void injectHotBridge() {
-        String script = hotUpdater.readHotFile("gemini_bridge.js");
-        if (!script.isEmpty()) {
-            webView.evaluateJavascript(script + "\nif(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + autoPushWeb + ");", null);
-        }
+    private void refreshBgWhitelistCard() {
+        if (tvBgWhitelistStatus == null || core == null) return;
+        updatingBgSwitches = true;
+        if (swBgService != null) swBgService.setChecked(core.isBackgroundEnabled());
+        if (swWhitelist != null) swWhitelist.setChecked(core.isWhitelistEnabled());
+        if (swShizukuMode != null) swShizukuMode.setChecked(core.isShizukuModeEnabled());
+        updatingBgSwitches = false;
+
+        boolean batOk = BackgroundWhitelistHelper.isBatteryOptimizationIgnored(this);
+        String mac = ble != null ? ble.getLastDeviceMac() : "";
+        String line1 = "Nền: " + (core.isBackgroundEnabled() ? "Bật" : "Tắt")
+            + (mac.isEmpty() ? " (chưa lưu MAC S3)" : (" • MAC " + mac));
+        String line2 = "Pin: " + (batOk ? "Không hạn chế" : "Đang bị tối ưu")
+            + " • Shizuku: " + ShizukuBridge.getStatusLabel(this);
+        tvBgWhitelistStatus.setText(line1 + "\n" + line2);
+        tvBgWhitelistStatus.setTextColor((batOk || ShizukuBridge.hasPermission()) ? GlassUi.C_OK : GlassUi.C_MUTED);
     }
 
-    private void ensureBridgeThen(Runnable action) {
-        String script = hotUpdater.readHotFile("gemini_bridge.js");
-        if (script.isEmpty()) {
-            action.run();
+    private void onShizukuSmartClick() {
+        if (!ShizukuBridge.isInstalled(this)) {
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Chưa cài Shizuku")
+                .setMessage("Hãy cài ứng dụng Shizuku (moe.shizuku.privileged.api), bật Gỡ lỗi không dây để khởi chạy Shizuku, rồi quay lại bấm nút này.")
+                .setPositiveButton("OK", null)
+                .show();
             return;
         }
-        webView.evaluateJavascript(script + "\nif(window.__sticks3&&window.__sticks3.setAutoPush)window.__sticks3.setAutoPush(" + autoPushWeb + ");", v -> action.run());
+        if (!ShizukuBridge.isBinderAlive()) {
+            boolean opened = ShizukuBridge.openShizukuApp(this);
+            toast(opened ? "Mở Shizuku và bấm Bắt đầu" : "Hãy mở Shizuku để kích hoạt");
+            return;
+        }
+        if (!ShizukuBridge.hasPermission()) {
+            ShizukuBridge.requestPermission(ShizukuBridge.REQ_CODE_PERM);
+            toast("Đang xin quyền Shizuku...");
+            return;
+        }
+        core.setShizukuModeEnabled(true);
+        core.setWhitelistEnabled(true);
+        ShizukuBridge.applyDeepWhitelist(this, (ok, summary, detail) -> {
+            refreshBgWhitelistCard();
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle(ok ? "Whitelist Shizuku xong" : "Thông báo Shizuku")
+                .setMessage(summary + (detail.isEmpty() ? "" : ("\n\n" + detail)))
+                .setPositiveButton("OK", null)
+                .show();
+        });
     }
 
-    private void extractGeminiAndSend() {
-        ensureBridgeThen(() -> webView.evaluateJavascript("window.__sticks3 ? window.__sticks3.extractLatest() : ''", value -> {
-            if (value == null || value.equals("null")) {
-                tvWebInfo.setText("Chưa có câu trả lời");
-                return;
-            }
-            try {
-                String text = new JSONArray("[" + value + "]").getString(0);
-                text = OfficeConverter.normalizeLatex(text);
-                if (text.isEmpty()) {
-                    tvWebInfo.setText("Chưa có câu trả lời");
-                    return;
+    private void showBgPermissionsDialog() {
+        String[] opts = {
+            "Không hạn chế pin (Android)",
+            "Tự khởi chạy (Autostart ROM)",
+            "Kiểm tra trạng thái Whitelist",
+            "Gỡ Whitelist Shizuku",
+            "Mở cài đặt ứng dụng"
+        };
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("Quyền chạy nền (" + BackgroundWhitelistHelper.getDeviceRomLabel() + ")")
+            .setItems(opts, (d, which) -> {
+                if (which == 0) {
+                    BackgroundWhitelistHelper.requestIgnoreBatteryOptimization(this);
+                } else if (which == 1) {
+                    BackgroundWhitelistHelper.openOemAutostartSettings(this);
+                } else if (which == 2) {
+                    ShizukuBridge.queryDeepWhitelistStatus(this, (ok, summary, detail) ->
+                        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                            .setTitle("Trạng thái Whitelist")
+                            .setMessage(summary + "\n\n" + detail)
+                            .setPositiveButton("OK", null)
+                            .show());
+                } else if (which == 3) {
+                    ShizukuBridge.removeDeepWhitelist(this, (ok, summary, detail) -> {
+                        core.setWhitelistEnabled(false);
+                        refreshBgWhitelistCard();
+                        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                            .setTitle("Gỡ Whitelist")
+                            .setMessage(summary + (detail.isEmpty() ? "" : ("\n\n" + detail)))
+                            .setPositiveButton("OK", null)
+                            .show();
+                    });
+                } else if (which == 4) {
+                    BackgroundWhitelistHelper.openAppDetails(this);
                 }
-                String outTitle = "AI";
-                if (saveWebToFlash) {
-                    outTitle = "AI_" + new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date());
-                }
-                etPasteTitle.setText(outTitle);
-                etPasteBody.setText(text);
-                pushToStickS3(outTitle, text, saveWebToFlash);
-            } catch (Exception e) {
-                tvWebInfo.setText("Lỗi đọc: " + e.getMessage());
-            }
-        }));
+            })
+            .setNegativeButton("Đóng", null)
+            .show();
     }
 
-    private String getAiSiteUrl(int site) {
-        if (site == 1) return hotConfig.optString("chatgptUrl", "https://chatgpt.com");
-        if (site == 2) return hotConfig.optString("duckAiUrl", "https://duck.ai");
-        return hotConfig.optString("geminiUrl", "https://gemini.google.com/app");
+    // =========================================================================
+    // Hot-Injected AI Web JS Bridge (delegates to persistent StickS3Core)
+    // =========================================================================
+    private void injectHotBridge() {
+        core.injectHotBridge();
     }
 
     private void sendDocTextToAi(String fileName, String rawText) {
-        String md = OfficeConverter.normalizeLatex(rawText);
-        if (md.isEmpty()) {
-            toast("Nội dung trống");
-            return;
-        }
-        pendingAutoUploadUri = null;
         switchTab(0);
-        setTopAiStatus("Đang gửi tệp AI...");
-        tvWebInfo.setText("Đang gửi tệp vào AI...");
-        ble.sendStatus("Đang gửi tệp AI...");
-        ensureBridgeThen(() -> {
-            String js = "window.__sticks3.sendFileAsText(" + JSONObject.quote(fileName) + "," +
-                JSONObject.quote(md) + ",true," + hotConfig.toString() + ")";
-            webView.evaluateJavascript(js, null);
-        });
+        core.sendDocTextToAi(fileName, rawText);
     }
 
     private void runGeminiAutoText(String question) {
-        pendingAutoUploadUri = null;
         switchTab(0);
-        String qShort = question.length() > 24 ? question.substring(0, 24) + "..." : question;
-        setTopAiStatus("Đang gửi AI...");
-        tvWebInfo.setText("Hỏi AI: " + qShort);
-        ble.sendStatus("Đang gửi AI...");
-        ensureBridgeThen(() -> {
-            String js = "window.__sticks3.askText(" + JSONObject.quote(question) + "," + hotConfig.toString() + ")";
-            webView.evaluateJavascript(js, null);
-        });
-    }
-
-    private void runGeminiAutoAudio(File wavFile) {
-        if (wavFile == null || !wavFile.exists()) {
-            releaseWakeLock();
-            return;
-        }
-        lastRecognizedQuery = "";
-        switchTab(0);
-        setTopAiStatus("Đang gửi ghi âm AI...");
-        tvWebInfo.setText("Đang gửi WAV lên Gemini...");
-        ble.sendStatus("Đang gửi ghi âm AI...");
-        pendingAutoUploadUri = Uri.fromFile(wavFile);
-        new Thread(() -> {
-            try {
-                byte[] wavBytes = readFileBytes(wavFile);
-                String b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP);
-                runOnUiThread(() -> ensureBridgeThen(() -> {
-                    String js = "window.__sticks3.askAudio(" + JSONObject.quote(b64) + ",'sticks3_voice.wav'," + hotConfig.toString() + ")";
-                    webView.evaluateJavascript(js, null);
-                }));
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    pendingAutoUploadUri = null;
-                    tvWebInfo.setText("Lỗi WAV: " + e.getMessage());
-                    ble.sendStatus("Lỗi WAV");
-                    releaseWakeLock();
-                });
-            }
-        }).start();
-    }
-
-    private class GeminiJsBridge {
-        @JavascriptInterface
-        public void onGeminiStatus(String msg) {
-            runOnUiThread(() -> {
-                setTopAiStatus(msg);
-                tvWebInfo.setText(msg);
-                ble.sendStatus(msg);
-            });
-        }
-
-        @JavascriptInterface
-        public void onGeminiDone(String title, String markdown) {
-            runOnUiThread(() -> {
-                pendingAutoUploadUri = null;
-                releaseWakeLock();
-                String clean = OfficeConverter.normalizeLatex(markdown);
-                if (clean.isEmpty()) {
-                    tvWebInfo.setText("AI trả về rỗng");
-                    ble.sendStatus("AI trả về rỗng");
-                    return;
-                }
-                // Deduplicate identical AI reply within 8s so Lưu + Tự gửi never flood/bootloop S3
-                String sig = clean.hashCode() + ":" + clean.length();
-                long nowMs = System.currentTimeMillis();
-                if (sig.equals(lastGeminiDoneSig) && (nowMs - lastGeminiDoneAt) < 8000L) {
-                    return;
-                }
-                lastGeminiDoneSig = sig;
-                lastGeminiDoneAt = nowMs;
-
-                String outTitle = (title == null || title.trim().isEmpty()) ? "AI" : title.trim();
-                if (saveWebToFlash && "AI".equals(outTitle)) {
-                    outTitle = "AI_" + new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date());
-                }
-                etPasteTitle.setText(outTitle);
-                etPasteBody.setText(clean);
-                pushToStickS3(outTitle, clean, saveWebToFlash);
-            });
-        }
-
-        @JavascriptInterface
-        public void onGeminiError(String err) {
-            runOnUiThread(() -> {
-                pendingAutoUploadUri = null;
-                releaseWakeLock();
-                tvWebInfo.setText("Lỗi AI: " + err);
-                setTopAiStatus("Lỗi AI");
-                ble.sendStatus("Lỗi AI");
-                toast(err);
-                mainHandler.postDelayed(MainActivity.this::restoreTopConnStatus, 2000);
-            });
-        }
-
-        @JavascriptInterface
-        public void onGeminiNeedLoginFallback(String reason) {
-            runOnUiThread(() -> {
-                pendingAutoUploadUri = null;
-                if (lastRecognizedQuery != null && !lastRecognizedQuery.isEmpty()) {
-                    String q = lastRecognizedQuery;
-                    lastRecognizedQuery = "";
-                    tvWebInfo.setText("Chuyển Wiki: " + q);
-                    ble.sendStatus("Tra Wiki...");
-                    searchWikiAndSend(q);
-                    return;
-                }
-                releaseWakeLock();
-                tvWebInfo.setText(reason);
-                ble.sendStatus("Cần đăng nhập");
-                toast(reason);
-            });
-        }
+        core.runGeminiAutoText(question);
     }
 
     // =========================================================================
@@ -1910,54 +1810,7 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     private void searchWikiAndSend(String q) {
-        if (q == null || q.isEmpty()) { toast("Nhập câu hỏi"); return; }
-        tvSearchStatus.setText("Đang tra Wiki...");
-        ble.sendStatus("Đang tra Wiki...");
-        new Thread(() -> {
-            try {
-                String sUrl = "https://vi.wikipedia.org/w/api.php?action=query&list=search&srlimit=1&format=json&srsearch=" +
-                    URLEncoder.encode(q, "UTF-8");
-                JSONObject sr = new JSONObject(httpGet(sUrl));
-                JSONArray hits = sr.getJSONObject("query").getJSONArray("search");
-                if (hits.length() == 0) {
-                    runOnUiThread(() -> {
-                        tvSearchStatus.setText("Không thấy trên Wiki");
-                        if (autoModeEnabled) runGeminiAutoText(q);
-                    });
-                    return;
-                }
-                JSONObject hit = hits.getJSONObject(0);
-                String title = hit.getString("title");
-                int pageId = hit.getInt("pageid");
-                String eUrl = "https://vi.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&format=json&pageids=" + pageId;
-                JSONObject er = new JSONObject(httpGet(eUrl));
-                JSONObject pages = er.getJSONObject("query").getJSONObject("pages");
-                Iterator<String> it = pages.keys();
-                String extract = it.hasNext() ? pages.getJSONObject(it.next()).optString("extract", "").trim() : "";
-                if (extract.isEmpty()) {
-                    runOnUiThread(() -> {
-                        tvSearchStatus.setText("Chưa có tóm tắt");
-                        releaseWakeLock();
-                    });
-                    return;
-                }
-                if (extract.length() > 3000) extract = extract.substring(0, 3000) + "...";
-                String md = "# " + title + "\n\n" + extract + "\n\n---\nWikipedia tiếng Việt";
-                runOnUiThread(() -> {
-                    releaseWakeLock();
-                    etPasteTitle.setText(title);
-                    etPasteBody.setText(md);
-                    pushToStickS3(title, md, savePasteToFlash);
-                    tvSearchStatus.setText("Đã gửi: " + title);
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    releaseWakeLock();
-                    tvSearchStatus.setText("Lỗi mạng: " + e.getMessage());
-                    ble.sendStatus("Lỗi mạng");
-                });
-            }
-        }).start();
+        core.searchWikiAndSend(q, usbHelper);
     }
 
     private void askOnGeminiTab() {
@@ -1967,21 +1820,6 @@ public class MainActivity extends Activity implements BleManager.Listener {
             runGeminiAutoText(q);
         } else {
             switchTab(0);
-        }
-    }
-
-    private String httpGet(String urlStr) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(10000);
-        conn.setRequestProperty("User-Agent", "StickS3Companion/" + HotUpdater.NATIVE_VERSION_NAME);
-        try (InputStream is = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
-        } finally {
-            conn.disconnect();
         }
     }
 
@@ -2014,11 +1852,12 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     private void playLastVoice() {
-        if (lastWavFile == null || !lastWavFile.exists()) return;
+        File wf = core != null ? core.lastWavFile : null;
+        if (wf == null || !wf.exists()) return;
         stopAudio();
         try {
             mediaPlayer = new MediaPlayer();
-            mediaPlayer.setDataSource(lastWavFile.getAbsolutePath());
+            mediaPlayer.setDataSource(wf.getAbsolutePath());
             mediaPlayer.prepare();
             mediaPlayer.start();
         } catch (Exception e) {
@@ -2034,11 +1873,11 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     // =========================================================================
-    // BleManager.Listener Callbacks
+    // StickS3Core.UiBridge Callbacks
     // =========================================================================
     @Override
-    public void onState(String msg, boolean connected) {
-        RemoteDebugBridge.log("BLE: " + msg);
+    public void onBleState(String msg, boolean connected) {
+        if (tvStatus == null || btnConn == null) return;
         tvStatus.setText(msg);
         tvStatus.setTextColor(connected ? GlassUi.C_OK : GlassUi.C_MUTED);
         if (vStatusDot != null) {
@@ -2055,174 +1894,60 @@ public class MainActivity extends Activity implements BleManager.Listener {
         Drawable ic = GlassIcons.get(this, GlassIcons.Kind.CONNECT, connected ? GlassUi.C_TEXT : GlassUi.C_DARK_TXT, 14);
         btnConn.setCompoundDrawables(ic, null, null, null);
         applyKeepScreenFlag();
+        refreshBgWhitelistCard();
     }
 
     @Override
     public void onBattery(int pct, boolean charging) {
-        lastBatPct = pct;
-        lastBatCharging = charging;
+        if (tvStatus == null) return;
         tvStatus.setText("Pin " + pct + "%" + (charging ? " • đang sạc" : ""));
         tvStatus.setTextColor(GlassUi.C_OK);
         if (vStatusDot != null) vStatusDot.setBackground(GlassUi.statusDot(this, GlassUi.C_OK));
     }
 
     @Override
-    public void onVoiceProgress(int pct) {
-        String s = "Nhận âm thanh: " + pct + "%";
-        tvVoiceStatus.setText(s);
-        tvWebInfo.setText(s);
+    public void onTopAiStatus(String msg) {
+        setTopAiStatus(msg);
     }
 
     @Override
-    public void onVoiceStreaming(int bytesReceived, int elapsedMs) {
-        if (!voiceStreamingActive) {
-            voiceStreamingActive = true;
-            lastSentCaption = "";
+    public void onRestoreTopConnStatus() {
+        restoreTopConnStatus();
+    }
+
+    @Override
+    public void onWebInfo(String msg) {
+        if (tvWebInfo != null) tvWebInfo.setText(msg);
+    }
+
+    @Override
+    public void onVoiceStatus(String msg) {
+        if (tvVoiceStatus != null) tvVoiceStatus.setText(msg);
+    }
+
+    @Override
+    public void onVoiceAudioReady(File wavFile, short[] pcm, int sampleRate, int durationMs) {
+        if (btnPlayVoice != null) btnPlayVoice.setEnabled(wavFile != null && wavFile.exists());
+        if (btnTranscribeLast != null) btnTranscribeLast.setEnabled(pcm != null && pcm.length >= 1600);
+        if (!core.isAutoModeEnabled()) {
+            switchTab(2);
         }
-        String s = String.format(Locale.ROOT, "Đang thu: %.1fs (%d KB)", elapsedMs / 1000.0, bytesReceived / 1024);
-        if (lastSentCaption.isEmpty()) {
-            tvVoiceStatus.setText(s);
-            tvWebInfo.setText(s);
-        }
     }
 
     @Override
-    public void onVoicePartial(byte[] adpcmSnapshot, int sampleRate, int elapsedMs) {
-        if (!voiceStreamingActive || adpcmSnapshot == null || adpcmSnapshot.length < 4000) return;
-        if (!partialSttBusy.compareAndSet(false, true)) return;
-
-        new Thread(() -> {
-            try {
-                short[] fullPcm = ImaAdpcm.decodeToPcmOnly(adpcmSnapshot);
-                if (fullPcm.length < 4000) {
-                    partialSttBusy.set(false);
-                    return;
-                }
-                // Decode at most the trailing ~12s (192000 samples @ 16kHz) so live captions stay responsive
-                int maxSamples = 192000;
-                short[] slice = (fullPcm.length > maxSamples)
-                    ? java.util.Arrays.copyOfRange(fullPcm, fullPcm.length - maxSamples, fullPcm.length)
-                    : fullPcm;
-                LocalSttEngine.transcribe(MainActivity.this, slice, sampleRate, new LocalSttEngine.Callback() {
-                    @Override
-                    public void onResult(String text) {
-                        partialSttBusy.set(false);
-                        if (!voiceStreamingActive) return;
-                        String clean = (text == null) ? "" : text.trim();
-                        if (clean.isEmpty() || clean.equals(lastSentCaption)) return;
-                        lastSentCaption = clean;
-                        tvVoiceStatus.setText(clean);
-                        tvWebInfo.setText(clean);
-                        if (ble != null && ble.isConnected()) {
-                            ble.sendLiveCaption(clean);
-                        }
-                    }
-
-                    @Override
-                    public void onError(String reason) {
-                        partialSttBusy.set(false);
-                    }
-                });
-            } catch (Throwable ignored) {
-                partialSttBusy.set(false);
-            }
-        }, "StickS3-LiveSTT").start();
+    public void onSearchStatus(String msg) {
+        if (tvSearchStatus != null) tvSearchStatus.setText(msg);
     }
 
     @Override
-    public void onVoiceCancelled() {
-        voiceStreamingActive = false;
-        lastSentCaption = "";
-        tvVoiceStatus.setText("Đã huỷ thu");
-        tvWebInfo.setText("Đã huỷ thu");
+    public void onPasteContent(String title, String body) {
+        if (etPasteTitle != null) etPasteTitle.setText(title);
+        if (etPasteBody != null) etPasteBody.setText(body);
     }
 
     @Override
-    public void onVoiceReceived(short[] pcm, byte[] wavBytes, int sampleRate, int durationMs) {
-        voiceStreamingActive = false;
-        lastSentCaption = "";
-        try {
-            File f = new File(getCacheDir(), "sticks3_voice.wav");
-            try (FileOutputStream fos = new FileOutputStream(f)) {
-                fos.write(wavBytes);
-            }
-            lastWavFile = f;
-            lastPcm = pcm;
-            lastSampleRate = sampleRate;
-            btnPlayVoice.setEnabled(true);
-            btnTranscribeLast.setEnabled(true);
-            String msg = String.format(Locale.ROOT, "Đã nhận %.1fs (%d KB)", durationMs / 1000.0, wavBytes.length / 1024);
-            tvVoiceStatus.setText(msg);
-
-            if (!autoModeEnabled) {
-                tvWebInfo.setText(msg);
-                switchTab(2);
-                return;
-            }
-
-            acquireWakeLock();
-            if (voiceRoute == 3) {
-                runGeminiAutoAudio(f);
-                return;
-            }
-
-            ble.sendStatus("Đang dịch chữ...");
-            tvWebInfo.setText("Đang dịch offline...");
-            LocalSttEngine.transcribe(this, pcm, sampleRate, new LocalSttEngine.Callback() {
-                @Override
-                public void onResult(String text) {
-                    lastRecognizedQuery = text;
-                    etQuery.setText(text);
-                    etPasteTitle.setText("Ghi_am");
-                    etPasteBody.setText(text);
-                    tvVoiceStatus.setText(text);
-                    if (voiceRoute == 1) {
-                        releaseWakeLock();
-                        pushToStickS3("Ghi_am", text, savePasteToFlash);
-                    } else if (voiceRoute == 2) {
-                        searchWikiAndSend(text);
-                    } else {
-                        runGeminiAutoText(text);
-                    }
-                }
-
-                @Override
-                public void onError(String reason) {
-                    long silenceMs = hotConfig.optLong("sttSilenceMs", 2800L);
-                    tvVoiceStatus.setText("Fallback STT (" + reason + ")");
-                    AudioTranscriber.transcribePcm(MainActivity.this, pcm, sampleRate, silenceMs, new AudioTranscriber.Callback() {
-                        @Override
-                        public void onResult(String text) {
-                            runOnUiThread(() -> {
-                                lastRecognizedQuery = text;
-                                etQuery.setText(text);
-                                tvVoiceStatus.setText(text);
-                                if (voiceRoute == 1) {
-                                    releaseWakeLock();
-                                    pushToStickS3("Ghi_am", text, savePasteToFlash);
-                                } else if (voiceRoute == 2) {
-                                    searchWikiAndSend(text);
-                                } else {
-                                    runGeminiAutoText(text);
-                                }
-                            });
-                        }
-
-                        @Override
-                        public void onFallbackNeeded(String fbReason) {
-                            runOnUiThread(() -> {
-                                tvVoiceStatus.setText("Gửi WAV trực tiếp");
-                                runGeminiAutoAudio(f);
-                            });
-                        }
-                    });
-                }
-            });
-        } catch (Exception e) {
-            releaseWakeLock();
-            tvVoiceStatus.setText("Lỗi WAV: " + e.getMessage());
-            ble.sendStatus("Lỗi âm thanh");
-        }
+    public void onQueryText(String query) {
+        if (etQuery != null) etQuery.setText(query);
     }
 
     @Override
@@ -2235,27 +1960,50 @@ public class MainActivity extends Activity implements BleManager.Listener {
     }
 
     @Override
-    public void onTextSent(boolean ok, String info) {
-        RemoteDebugBridge.log("TX " + (ok ? "OK" : "FAIL") + ": " + info);
-        toast(info);
-        setTopAiStatus(ok ? "Đã gửi S3" : "Lỗi gửi S3");
+    public void onTextSent(boolean ok, String info, boolean refreshDocs) {
         if (tvDocFile != null) tvDocFile.setText(info);
         if (tvWebInfo != null) tvWebInfo.setText(info);
         if (tvSearchStatus != null) tvSearchStatus.setText(info);
-        mainHandler.postDelayed(this::restoreTopConnStatus, 1500);
-        if (ok && pendingSaveDocRefresh) {
-            pendingSaveDocRefresh = false;
+        if (refreshDocs) {
             mainHandler.postDelayed(() -> {
                 if (ble != null && !ble.isSending()) refreshS3DocList();
             }, 1400);
-        } else {
-            pendingSaveDocRefresh = false;
         }
     }
 
     @Override
     public void onDocListReceived(long usedBytes, long totalBytes, List<String[]> docs) {
         renderS3DocList(usedBytes, totalBytes, docs, "BLE");
+    }
+
+    @Override
+    public void onSessionInfoUpdated(String summary) {
+        if (tvSessionInfo != null) tvSessionInfo.setText(summary);
+    }
+
+    @Override
+    public void onToast(String msg) {
+        toast(msg);
+    }
+
+    @Override
+    public void onWhitelistOrShizukuChanged() {
+        refreshBgWhitelistCard();
+    }
+
+    @Override
+    public boolean onOpenWebFileChooser(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
+        if (webFileCallback != null) {
+            webFileCallback.onReceiveValue(null);
+        }
+        webFileCallback = cb;
+        try {
+            startActivityForResult(params.createIntent(), REQ_WEB_FILE);
+            return true;
+        } catch (Exception e) {
+            webFileCallback = null;
+            return false;
+        }
     }
 
     // =========================================================================

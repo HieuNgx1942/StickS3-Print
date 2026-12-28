@@ -29,8 +29,8 @@ import java.nio.charset.StandardCharsets;
  * - Detects when a native APK update is required/available and downloads + launches 1-tap install.
  */
 public class HotUpdater {
-    public static final int NATIVE_VERSION_CODE = 16;
-    public static final String NATIVE_VERSION_NAME = "3.7";
+    public static final int NATIVE_VERSION_CODE = 17;
+    public static final String NATIVE_VERSION_NAME = "3.8";
     public static final String DEFAULT_OTA_URL = "https://hieungx1942.github.io/StickS3-Print";
 
     private static final String PREFS = "sticks3_prefs";

@@ -17,7 +17,7 @@ public class GlassIcons {
     public enum Kind {
         AI, DOC, MIC, SETTINGS, CONNECT, WRENCH,
         SEND, SAVE, FILE, REFRESH, TRASH, OPEN,
-        PLAY, TEXT, SEARCH, KEY, UPLOAD, DOWNLOAD, CHIP, IMAGE
+        PLAY, TEXT, SEARCH, KEY, UPLOAD, DOWNLOAD, CHIP, IMAGE, SHIELD
     }
 
     public static Drawable get(Context ctx, Kind kind, int tintColor, int sizeDp) {
@@ -214,6 +214,20 @@ public class GlassIcons {
                 mt.lineTo(16.2f * s, 12.8f * s);
                 mt.lineTo(19.5f * s, 17.5f * s);
                 c.drawPath(mt, p);
+                break;
+            }
+            case SHIELD: {
+                Path sh = new Path();
+                sh.moveTo(12 * s, 3 * s);
+                sh.lineTo(19 * s, 6 * s);
+                sh.lineTo(19 * s, 11.5f * s);
+                sh.cubicTo(19 * s, 16.2f * s, 15.8f * s, 19.6f * s, 12 * s, 21 * s);
+                sh.cubicTo(8.2f * s, 19.6f * s, 5 * s, 16.2f * s, 5 * s, 11.5f * s);
+                sh.lineTo(5 * s, 6 * s);
+                sh.close();
+                c.drawPath(sh, p);
+                c.drawLine(9.2f * s, 12 * s, 11.2f * s, 14.2f * s, p);
+                c.drawLine(11.2f * s, 14.2f * s, 15.2f * s, 9.8f * s, p);
                 break;
             }
         }
