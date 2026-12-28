@@ -1,10 +1,15 @@
 (function() {
+  // Persistent state across re-injections so observer NEVER re-sends previous answers
+  var state = window.__sticks3State = window.__sticks3State || {
+    lastSentText: '',
+    lastSentAt: 0,
+    obsLastEl: null,
+    obsLastSeen: '',
+    obsStableCount: 0
+  };
   var activeTimer = null;
   var observerTimer = null;
-  var lastSentText = '';
   var autoPushEnabled = true;
-  var obsLastSeen = '';
-  var obsStableCount = 0;
 
   function cancelWatch() {
     if (activeTimer) {
@@ -25,9 +30,12 @@
     cancelWatch();
     var clean = String(text || '').trim();
     if (clean) {
-      lastSentText = clean;
-      obsLastSeen = clean;
-      obsStableCount = 0;
+      state.lastSentText = clean;
+      state.lastSentAt = Date.now();
+      state.obsLastSeen = clean;
+      state.obsStableCount = 0;
+      var blocks = getResponseBlocks();
+      if (blocks && blocks.length) state.obsLastEl = blocks[blocks.length - 1];
     }
     try {
       if (window.StickS3Bridge && window.StickS3Bridge.onGeminiDone) {
@@ -461,40 +469,42 @@
   }
 
   // Always-on background observer: auto-sends ONLY the newest single AI reply straight to StickS3
-  var obsLastEl = null;
   function startAutoObserver() {
     if (observerTimer) clearInterval(observerTimer);
     var initBlocks = getResponseBlocks();
-    if (initBlocks.length) {
-      obsLastEl = initBlocks[initBlocks.length - 1];
-      lastSentText = extractBlock(obsLastEl);
-      obsLastSeen = lastSentText;
+    if (initBlocks.length && !state.obsLastEl) {
+      state.obsLastEl = initBlocks[initBlocks.length - 1];
+      if (!state.lastSentText) {
+        state.lastSentText = extractBlock(state.obsLastEl);
+        state.obsLastSeen = state.lastSentText;
+      }
     }
     observerTimer = setInterval(function() {
       if (!autoPushEnabled || activeTimer) return;
+      if (Date.now() - state.lastSentAt < 3000) return;
       if (isLoginGate()) return;
       var blocks = getResponseBlocks();
       if (!blocks || !blocks.length) return;
       var curEl = blocks[blocks.length - 1];
       var rawText = extractBlock(curEl);
       if (!rawText || rawText.length < 2) return;
-      var currentText = (curEl !== obsLastEl) ? rawText : stripPreviousPrefix(rawText, lastSentText);
-      if (!currentText || currentText.length < 2 || currentText === lastSentText) {
-        obsStableCount = 0;
+      var currentText = (curEl !== state.obsLastEl) ? rawText : stripPreviousPrefix(rawText, state.lastSentText);
+      if (!currentText || currentText.length < 2 || currentText === state.lastSentText) {
+        state.obsStableCount = 0;
         return;
       }
-      if (currentText === obsLastSeen) {
-        obsStableCount++;
+      if (currentText === state.obsLastSeen) {
+        state.obsStableCount++;
         var gen = isGenerating();
-        if ((!gen && obsStableCount >= 3) || obsStableCount >= 7) {
-          obsStableCount = 0;
-          obsLastEl = curEl;
-          lastSentText = rawText;
+        if ((!gen && state.obsStableCount >= 3) || state.obsStableCount >= 7) {
+          state.obsStableCount = 0;
+          state.obsLastEl = curEl;
+          state.lastSentText = rawText;
           bridgeDone('AI', currentText);
         }
       } else {
-        obsLastSeen = currentText;
-        obsStableCount = 0;
+        state.obsLastSeen = currentText;
+        state.obsStableCount = 0;
       }
     }, 700);
   }
@@ -717,7 +727,7 @@
   }
 
   window.__sticks3 = {
-    version: 6,
+    version: 7,
     extractLatest: extractLatest,
     askText: askText,
     sendFileAsText: sendFileAsText,

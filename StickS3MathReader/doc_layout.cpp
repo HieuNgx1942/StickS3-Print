@@ -72,7 +72,7 @@ static void tokenizeParagraph(const String& line, RunStyle baseStyle, FontLevel 
         if (s[end] == '$') break;
         end++;
       }
-      if (end < len && end > i + 1) {
+      if (end < len && end > i + 1 && doc.mathPool.size() < 400) {
         std::unique_ptr<MathExpr> expr(new MathExpr());
         MathEngine::parse(s + i + 1, end - (i + 1), *expr);
         MathEngine::layout(*expr, bodyLvl, false);
@@ -97,7 +97,7 @@ static void tokenizeParagraph(const String& line, RunStyle baseStyle, FontLevel 
         if (s[end] == '\\' && s[end + 1] == ')') break;
         end++;
       }
-      if (end + 1 < len) {
+      if (end + 1 < len && doc.mathPool.size() < 400) {
         std::unique_ptr<MathExpr> expr(new MathExpr());
         MathEngine::parse(s + i + 2, end - (i + 2), *expr);
         MathEngine::layout(*expr, bodyLvl, false);
@@ -344,7 +344,7 @@ static void emitDisplayMath(DocumentLayout& doc, int32_t& curY, const String& la
                             int viewportW) {
   String trimmed = latex;
   trimmed.trim();
-  if (trimmed.length() == 0) return;
+  if (trimmed.length() == 0 || doc.mathPool.size() >= 400) return;
 
   std::unique_ptr<MathExpr> expr(new MathExpr());
   MathEngine::parse(trimmed, *expr);
@@ -435,7 +435,9 @@ void build(const String& docName, const String& rawUtf8,
   size_t len = text.length();
   size_t pos = 0;
 
+  uint32_t lineCounter = 0;
   while (pos < len) {
+    if ((++lineCounter & 15) == 0) yield();
     // Only guard against exhausting almost ALL 8 MB PSRAM (no artificial 1800-line cap!)
     if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 128 * 1024) {
       emitHorizontalRule(out, curY, viewportW);
@@ -478,7 +480,7 @@ void build(const String& docName, const String& rawUtf8,
         blockBody += bLine;
         blockBody += '\n';
       }
-      if (DiagramEngine::isDiagramLang(lang)) {
+      if (DiagramEngine::isDiagramLang(lang) && out.diagramPool.size() < 32) {
         std::unique_ptr<DiagramBox> diag(new DiagramBox());
         if (DiagramEngine::parse(lang, blockBody, viewportW - PAD_LEFT - PAD_RIGHT, *diag)) {
           int32_t diagIdx = (int32_t)out.diagramPool.size();

@@ -166,6 +166,12 @@ public class MainActivity extends Activity implements BleManager.Listener {
     private int lastBatPct = -1;
     private boolean lastBatCharging = false;
 
+    private volatile boolean usbActionBusy = false;
+    private AlertDialog usbProgressDialog = null;
+    private TextView usbProgressMsg = null;
+    private String lastGeminiDoneSig = "";
+    private long lastGeminiDoneAt = 0L;
+
     private void setTopAiStatus(String msg) {
         if (msg == null || msg.isEmpty()) return;
         if (tvTopAiPill != null) {
@@ -198,6 +204,18 @@ public class MainActivity extends Activity implements BleManager.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        final Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, ex) -> {
+            try {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                ex.printStackTrace(new java.io.PrintWriter(sw));
+                File f = new File(getFilesDir(), "last_crash.txt");
+                try (FileOutputStream fos = new FileOutputStream(f)) {
+                    fos.write(sw.toString().getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Throwable ignored) {}
+            if (prevHandler != null) prevHandler.uncaughtException(t, ex);
+        });
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         autoModeEnabled = prefs.getBoolean(KEY_AUTO_MODE, true);
         autoPushWeb = prefs.getBoolean(KEY_AUTO_PUSH_WEB, true);
@@ -1371,7 +1389,8 @@ public class MainActivity extends Activity implements BleManager.Listener {
             "USB-C: Cứu bootloop",
             "USB-C: Reset & đọc log",
             "BLE: Sửa nhanh",
-            "BLE: Khôi phục sạch"
+            "BLE: Khôi phục sạch",
+            "Xem log lỗi App"
         };
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle("Cứu hộ S3")
@@ -1392,37 +1411,98 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     ble.sendFix(0);
                 } else if (which == 6) {
                     ble.sendFix(1);
+                } else if (which == 7) {
+                    showLastCrashLog();
                 }
             })
             .setNegativeButton("Đóng", null)
             .show();
     }
 
+    private void showLastCrashLog() {
+        File f = new File(getFilesDir(), "last_crash.txt");
+        String txt = "Chưa ghi nhận lỗi văng App nào.";
+        if (f.exists() && f.length() > 0) {
+            try {
+                byte[] b = readFileBytes(f);
+                txt = new String(b, StandardCharsets.UTF_8);
+                if (txt.length() > 4000) txt = txt.substring(0, 4000);
+            } catch (Exception e) {
+                txt = "Lỗi đọc log: " + e.getMessage();
+            }
+        }
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("Log lỗi App")
+            .setMessage(txt)
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Xoá log", (d, w) -> { try { f.delete(); } catch (Exception ignored) {} })
+            .show();
+    }
+
     private interface UsbRunner { void run(UsbStickS3.Callback cb); }
 
+    private void dismissUsbProgress() {
+        try {
+            if (usbProgressDialog != null && usbProgressDialog.isShowing()) {
+                usbProgressDialog.dismiss();
+            }
+        } catch (Exception ignored) {}
+        usbProgressDialog = null;
+        usbProgressMsg = null;
+    }
+
     private void runUsbAction(String initialMsg, UsbRunner runner) {
-        tvStatus.setText(initialMsg);
-        toast(initialMsg);
+        if (usbActionBusy) {
+            toast("Đang thực hiện tác vụ USB-C...");
+            return;
+        }
+        usbActionBusy = true;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) { usbActionBusy = false; return; }
+            tvStatus.setText(initialMsg);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(20), dp(16), dp(20), dp(16));
+            usbProgressMsg = GlassUi.text(this, initialMsg, 12.8f, GlassUi.C_TEXT, false);
+            box.addView(usbProgressMsg);
+            dismissUsbProgress();
+            usbProgressDialog = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Xử lý USB-C")
+                .setView(box)
+                .setCancelable(false)
+                .create();
+            usbProgressDialog.show();
+        });
+
         runner.run(new UsbStickS3.Callback() {
             @Override
             public void onProgress(String msg) {
-                tvStatus.setText(msg);
-                if (tvDocFile != null) tvDocFile.setText(msg);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (tvStatus != null) tvStatus.setText(msg);
+                    if (tvDocFile != null) tvDocFile.setText(msg);
+                    if (usbProgressMsg != null) usbProgressMsg.setText(msg);
+                });
             }
 
             @Override
             public void onDone(boolean ok, String summary, String log) {
-                tvStatus.setText(ok ? "Hoàn tất" : "Lỗi USB-C");
-                if (tvDocFile != null) tvDocFile.setText(summary);
-                String body = summary;
-                if (log != null && !log.trim().isEmpty()) {
-                    body += "\n\n" + log;
-                }
-                new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                    .setTitle(ok ? "Hoàn tất" : "Thông báo")
-                    .setMessage(body)
-                    .setPositiveButton("OK", null)
-                    .show();
+                usbActionBusy = false;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    dismissUsbProgress();
+                    if (tvStatus != null) tvStatus.setText(ok ? "Hoàn tất" : "Lỗi USB-C");
+                    if (tvDocFile != null) tvDocFile.setText(summary);
+                    String body = summary;
+                    if (log != null && !log.trim().isEmpty()) {
+                        body += "\n\n" + log;
+                    }
+                    new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                        .setTitle(ok ? "Hoàn tất" : "Thông báo")
+                        .setMessage(body)
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
             }
         });
     }
@@ -1556,9 +1636,22 @@ public class MainActivity extends Activity implements BleManager.Listener {
                     ble.sendStatus("AI trả về rỗng");
                     return;
                 }
-                etPasteTitle.setText(title);
+                // Deduplicate identical AI reply within 8s so Lưu + Tự gửi never flood/bootloop S3
+                String sig = clean.hashCode() + ":" + clean.length();
+                long nowMs = System.currentTimeMillis();
+                if (sig.equals(lastGeminiDoneSig) && (nowMs - lastGeminiDoneAt) < 8000L) {
+                    return;
+                }
+                lastGeminiDoneSig = sig;
+                lastGeminiDoneAt = nowMs;
+
+                String outTitle = (title == null || title.trim().isEmpty()) ? "AI" : title.trim();
+                if (saveWebToFlash && "AI".equals(outTitle)) {
+                    outTitle = "AI_" + new java.text.SimpleDateFormat("HHmmss", Locale.ROOT).format(new java.util.Date());
+                }
+                etPasteTitle.setText(outTitle);
                 etPasteBody.setText(clean);
-                pushToStickS3(title, clean, saveWebToFlash);
+                pushToStickS3(outTitle, clean, saveWebToFlash);
             });
         }
 
@@ -2153,7 +2246,9 @@ public class MainActivity extends Activity implements BleManager.Listener {
         mainHandler.postDelayed(this::restoreTopConnStatus, 1500);
         if (ok && pendingSaveDocRefresh) {
             pendingSaveDocRefresh = false;
-            mainHandler.postDelayed(this::refreshS3DocList, 600);
+            mainHandler.postDelayed(() -> {
+                if (ble != null && !ble.isSending()) refreshS3DocList();
+            }, 1400);
         } else {
             pendingSaveDocRefresh = false;
         }

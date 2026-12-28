@@ -120,6 +120,10 @@ static String mapBlackboard(const String& s) {
   return out;
 }
 
+static inline bool validNode(const MathExpr& e, int32_t id) {
+  return id >= 0 && id < (int32_t)e.nodes.size();
+}
+
 static FontLevel stepDown(FontLevel lvl) {
   if (lvl == FONT_BODY) return FONT_SCRIPT;
   return FONT_SCRIPTSCRIPT;
@@ -225,7 +229,8 @@ private:
       _pos++;
       return parseRow("}", nullptr, depth + 1);
     }
-    return parseAtom(depth + 1);
+    int32_t a = parseAtom(depth + 1);
+    return (a >= 0) ? a : makeText("", false, false);
   }
 
   int32_t makeText(const String& txt, bool upright, bool opGap) {
@@ -721,21 +726,26 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
       int32_t denId = n.children.size() > 1 ? n.children[1] : -1;
       bool useDisplayChild = (display && lvl == FONT_BODY && n.subKind != 2) || (n.subKind == 1);
       FontLevel childLvl = useDisplayChild ? FONT_BODY : stepDown(lvl);
-      // Wait: if display at 15px, numerator/denominator in 11px looks super clean and fits StickS3!
-      // Keep 15px only for explicit \dfrac; otherwise step down when body is large (18px) or inline.
       if (n.subKind == 0 && lvl == FONT_BODY && FontMgr::getOpticalPx(FONT_BODY) <= 15) {
         childLvl = display ? FONT_SCRIPT : stepDown(lvl);
       }
-      layoutNode(expr, numId, childLvl, false);
-      layoutNode(expr, denId, childLvl, false);
-      const MathNode& num = expr.nodes[numId];
-      const MathNode& den = expr.nodes[denId];
-      int barW = std::max(num.width, den.width) + 4;
+      int numW = 0, numAsc = asc / 2, numDesc = 0;
+      int denW = 0, denAsc = asc / 2, denDesc = 0;
+      if (validNode(expr, numId)) {
+        layoutNode(expr, numId, childLvl, false);
+        const MathNode& num = expr.nodes[numId];
+        numW = num.width; numAsc = num.ascent; numDesc = num.descent;
+      }
+      if (validNode(expr, denId)) {
+        layoutNode(expr, denId, childLvl, false);
+        const MathNode& den = expr.nodes[denId];
+        denW = den.width; denAsc = den.ascent; denDesc = den.descent;
+      }
+      int barW = std::max(numW, denW) + 4;
       int gap = display ? 3 : 2;
-      // Fraction bar sits at `axis` above baseline
-      n.width = (int16_t)(barW + 2); // 1px side padding outside bar
-      n.ascent = (int16_t)(axis + gap + num.ascent + num.descent);
-      n.descent = (int16_t)std::max(0, gap + den.ascent + den.descent - axis);
+      n.width = (int16_t)(barW + 2);
+      n.ascent = (int16_t)(axis + gap + numAsc + numDesc);
+      n.descent = (int16_t)std::max(0, gap + denAsc + denDesc - axis);
       break;
     }
 
@@ -743,12 +753,20 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
       int32_t topId = n.children.size() > 0 ? n.children[0] : -1;
       int32_t botId = n.children.size() > 1 ? n.children[1] : -1;
       FontLevel childLvl = display ? FONT_SCRIPT : stepDown(lvl);
-      layoutNode(expr, topId, childLvl, false);
-      layoutNode(expr, botId, childLvl, false);
-      const MathNode& top = expr.nodes[topId];
-      const MathNode& bot = expr.nodes[botId];
-      int innerW = std::max(top.width, bot.width) + 2;
-      int h = top.ascent + top.descent + bot.ascent + bot.descent + 3;
+      int topW = 0, topAsc = asc / 2, topDesc = 0;
+      int botW = 0, botAsc = asc / 2, botDesc = 0;
+      if (validNode(expr, topId)) {
+        layoutNode(expr, topId, childLvl, false);
+        const MathNode& top = expr.nodes[topId];
+        topW = top.width; topAsc = top.ascent; topDesc = top.descent;
+      }
+      if (validNode(expr, botId)) {
+        layoutNode(expr, botId, childLvl, false);
+        const MathNode& bot = expr.nodes[botId];
+        botW = bot.width; botAsc = bot.ascent; botDesc = bot.descent;
+      }
+      int innerW = std::max(topW, botW) + 2;
+      int h = topAsc + topDesc + botAsc + botDesc + 3;
       int delW = std::max(4, std::min(7, 3 + h / 10));
       n.width = (int16_t)(innerW + delW * 2 + 2);
       n.ascent = (int16_t)(axis + h / 2 + 1);
@@ -759,16 +777,20 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
     case MN_SQRT: {
       int32_t radId = n.children.size() > 0 ? n.children[0] : -1;
       int32_t idxId = n.children.size() > 1 ? n.children[1] : -1;
-      layoutNode(expr, radId, lvl, display);
-      const MathNode& rad = expr.nodes[radId];
-      int topPad = 3; // space between radicand top and vinculum bar
-      int radAsc = rad.ascent + topPad;
-      int radDesc = rad.descent + 1;
+      int radW = 0, radAscBase = asc / 2, radDescBase = 0;
+      if (validNode(expr, radId)) {
+        layoutNode(expr, radId, lvl, display);
+        const MathNode& rad = expr.nodes[radId];
+        radW = rad.width; radAscBase = rad.ascent; radDescBase = rad.descent;
+      }
+      int topPad = 3;
+      int radAsc = radAscBase + topPad;
+      int radDesc = radDescBase + 1;
       int totalH = radAsc + radDesc;
       int hookW = 4;
       int stemW = std::max(4, std::min(8, 3 + totalH / 9));
       int leadX = 0;
-      if (idxId >= 0) {
+      if (validNode(expr, idxId)) {
         layoutNode(expr, idxId, stepDown(lvl), false);
         const MathNode& idx = expr.nodes[idxId];
         int needed = idx.width - hookW + 1;
@@ -778,38 +800,40 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
           radAsc = idxTop - radDesc;
         }
       }
-      n.width = (int16_t)(leadX + hookW + stemW + rad.width + 4);
+      n.width = (int16_t)(leadX + hookW + stemW + radW + 4);
       n.ascent = (int16_t)radAsc;
       n.descent = (int16_t)radDesc;
       break;
     }
 
     case MN_SUPSUB: {
-      layoutNode(expr, n.a, lvl, display);
-      const MathNode& base = expr.nodes[n.a];
+      int baseW = 0, baseAsc = asc / 2, baseDesc = 0;
+      if (validNode(expr, n.a)) {
+        layoutNode(expr, n.a, lvl, display);
+        const MathNode& base = expr.nodes[n.a];
+        baseW = base.width; baseAsc = base.ascent; baseDesc = base.descent;
+      }
       FontLevel scLvl = stepDown(lvl);
       int subW = 0, supW = 0;
-      int maxAsc = base.ascent;
-      int maxDesc = base.descent;
-      if (n.b >= 0) {
+      int maxAsc = baseAsc;
+      int maxDesc = baseDesc;
+      if (validNode(expr, n.b)) {
         layoutNode(expr, n.b, scLvl, false);
         const MathNode& sub = expr.nodes[n.b];
         subW = sub.width;
-        // Shift subscript baseline down relative to base baseline
-        int shift = std::max(2, base.descent + FontMgr::getAscent(scLvl) / 3);
+        int shift = std::max(2, baseDesc + FontMgr::getAscent(scLvl) / 3);
         int sDesc = shift + sub.descent;
         if (sDesc > maxDesc) maxDesc = sDesc;
       }
-      if (n.c >= 0) {
+      if (validNode(expr, n.c)) {
         layoutNode(expr, n.c, scLvl, false);
         const MathNode& sup = expr.nodes[n.c];
         supW = sup.width;
-        // Shift superscript baseline up cleanly
-        int shift = std::max(4, base.ascent - FontMgr::getAscent(scLvl) * 2 / 3);
+        int shift = std::max(4, baseAsc - FontMgr::getAscent(scLvl) * 2 / 3);
         int sAsc = shift + sup.ascent;
         if (sAsc > maxAsc) maxAsc = sAsc;
       }
-      n.width = (int16_t)(base.width + std::max(subW, supW) + 1);
+      n.width = (int16_t)(baseW + std::max(subW, supW) + 1);
       n.ascent = (int16_t)maxAsc;
       n.descent = (int16_t)maxDesc;
       break;
@@ -818,8 +842,8 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
     case MN_BIGOP: {
       BigOpKind kind = (BigOpKind)n.subKind;
       FontLevel limLvl = stepDown(lvl);
-      if (n.b >= 0) layoutNode(expr, n.b, limLvl, false);
-      if (n.c >= 0) layoutNode(expr, n.c, limLvl, false);
+      if (validNode(expr, n.b)) layoutNode(expr, n.b, limLvl, false);
+      if (validNode(expr, n.c)) layoutNode(expr, n.c, limLvl, false);
 
       int symW = 0, symAsc = 0, symDesc = 0;
       if (kind == BO_LIM) {
@@ -841,11 +865,11 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
         int w = symW;
         int a = symAsc;
         int d = symDesc;
-        if (n.c >= 0) {
+        if (validNode(expr, n.c)) {
           w = std::max(w, (int)expr.nodes[n.c].width);
           a = symAsc + 2 + expr.nodes[n.c].ascent + expr.nodes[n.c].descent;
         }
-        if (n.b >= 0) {
+        if (validNode(expr, n.b)) {
           w = std::max(w, (int)expr.nodes[n.b].width);
           d = symDesc + 2 + expr.nodes[n.b].ascent + expr.nodes[n.b].descent;
         }
@@ -853,12 +877,12 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
         n.ascent = (int16_t)a;
         n.descent = (int16_t)d;
       } else {
-        int subW = (n.b >= 0) ? expr.nodes[n.b].width : 0;
-        int supW = (n.c >= 0) ? expr.nodes[n.c].width : 0;
+        int subW = validNode(expr, n.b) ? expr.nodes[n.b].width : 0;
+        int supW = validNode(expr, n.c) ? expr.nodes[n.c].width : 0;
         int a = symAsc;
         int d = symDesc;
-        if (n.c >= 0) a = std::max(a, symAsc - 2 + expr.nodes[n.c].ascent);
-        if (n.b >= 0) d = std::max(d, symDesc - 2 + expr.nodes[n.b].descent);
+        if (validNode(expr, n.c)) a = std::max(a, symAsc - 2 + expr.nodes[n.c].ascent);
+        if (validNode(expr, n.b)) d = std::max(d, symDesc - 2 + expr.nodes[n.b].descent);
         n.width = (int16_t)(symW + std::max(subW, supW) + 3);
         n.ascent = (int16_t)a;
         n.descent = (int16_t)d;
@@ -868,55 +892,68 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
 
     case MN_DELIM: {
       int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
-      layoutNode(expr, innerId, lvl, display);
-      const MathNode& inner = expr.nodes[innerId];
-      int totalH = inner.ascent + inner.descent;
+      int inW = 0, inAsc = asc / 2, inDesc = 0;
+      if (validNode(expr, innerId)) {
+        layoutNode(expr, innerId, lvl, display);
+        const MathNode& inner = expr.nodes[innerId];
+        inW = inner.width; inAsc = inner.ascent; inDesc = inner.descent;
+      }
+      int totalH = inAsc + inDesc;
       int dw = std::max(4, std::min(7, 3 + totalH / 12));
       int lw = (n.leftDelim == '.') ? 0 : dw;
       int rw = (n.rightDelim == '.') ? 0 : dw;
-      n.width = (int16_t)(lw + inner.width + rw + 2);
-      n.ascent = (int16_t)(inner.ascent + 1);
-      n.descent = (int16_t)(inner.descent + 1);
+      n.width = (int16_t)(lw + inW + rw + 2);
+      n.ascent = (int16_t)(inAsc + 1);
+      n.descent = (int16_t)(inDesc + 1);
       break;
     }
 
     case MN_ACCENT: {
       int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
-      layoutNode(expr, innerId, lvl, display);
-      const MathNode& inner = expr.nodes[innerId];
+      int inW = 0, inAsc = asc / 2, inDesc = 0;
+      if (validNode(expr, innerId)) {
+        layoutNode(expr, innerId, lvl, display);
+        const MathNode& inner = expr.nodes[innerId];
+        inW = inner.width; inAsc = inner.ascent; inDesc = inner.descent;
+      }
       AccentKind ak = (AccentKind)n.subKind;
-      n.width = (int16_t)(inner.width + (ak == ACC_OVERLINE || ak == ACC_UNDERLINE ? 2 : 0));
-      n.ascent = (int16_t)(inner.ascent + (ak == ACC_UNDERLINE ? 0 : 4));
-      n.descent = (int16_t)(inner.descent + (ak == ACC_UNDERLINE ? 3 : 0));
+      n.width = (int16_t)(inW + (ak == ACC_OVERLINE || ak == ACC_UNDERLINE ? 2 : 0));
+      n.ascent = (int16_t)(inAsc + (ak == ACC_UNDERLINE ? 0 : 4));
+      n.descent = (int16_t)(inDesc + (ak == ACC_UNDERLINE ? 3 : 0));
       break;
     }
 
     case MN_BOXED: {
       int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
-      layoutNode(expr, innerId, lvl, display);
-      const MathNode& inner = expr.nodes[innerId];
-      n.width = (int16_t)(inner.width + 8);
-      n.ascent = (int16_t)(inner.ascent + 4);
-      n.descent = (int16_t)(inner.descent + 4);
+      int inW = 0, inAsc = asc / 2, inDesc = 0;
+      if (validNode(expr, innerId)) {
+        layoutNode(expr, innerId, lvl, display);
+        const MathNode& inner = expr.nodes[innerId];
+        inW = inner.width; inAsc = inner.ascent; inDesc = inner.descent;
+      }
+      n.width = (int16_t)(inW + 8);
+      n.ascent = (int16_t)(inAsc + 4);
+      n.descent = (int16_t)(inDesc + 4);
       break;
     }
 
     case MN_OVERUNDER: {
-      layoutNode(expr, n.a, lvl, display);
-      const MathNode& base = expr.nodes[n.a];
+      int w = 0, a = asc / 2, d = 0;
+      if (validNode(expr, n.a)) {
+        layoutNode(expr, n.a, lvl, display);
+        const MathNode& base = expr.nodes[n.a];
+        w = base.width; a = base.ascent; d = base.descent;
+      }
       FontLevel scLvl = stepDown(lvl);
-      int w = base.width;
-      int a = base.ascent;
-      int d = base.descent;
-      if (n.c >= 0) {
+      if (validNode(expr, n.c)) {
         layoutNode(expr, n.c, scLvl, false);
         w = std::max(w, (int)expr.nodes[n.c].width);
-        a = base.ascent + 2 + expr.nodes[n.c].ascent + expr.nodes[n.c].descent;
+        a += 2 + expr.nodes[n.c].ascent + expr.nodes[n.c].descent;
       }
-      if (n.b >= 0) {
+      if (validNode(expr, n.b)) {
         layoutNode(expr, n.b, scLvl, false);
         w = std::max(w, (int)expr.nodes[n.b].width);
-        d = base.descent + 2 + expr.nodes[n.b].ascent + expr.nodes[n.b].descent;
+        d += 2 + expr.nodes[n.b].ascent + expr.nodes[n.b].descent;
       }
       n.width = (int16_t)(w + 2);
       n.ascent = (int16_t)a;
@@ -933,7 +970,10 @@ static void layoutNode(MathExpr& expr, int32_t id, FontLevel lvl, bool display) 
 
       for (uint16_t r = 0; r < n.rows; r++) {
         for (uint16_t c = 0; c < n.cols; c++) {
-          int32_t cid = n.children[r * n.cols + c];
+          size_t idx = (size_t)r * n.cols + c;
+          if (idx >= n.children.size()) continue;
+          int32_t cid = n.children[idx];
+          if (!validNode(expr, cid)) continue;
           layoutNode(expr, cid, cellLvl, false);
           const MathNode& cell = expr.nodes[cid];
           if (cell.width > n.colWidths[c]) n.colWidths[c] = cell.width;
@@ -1131,6 +1171,7 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
     case MN_ROW: {
       int32_t cx = x;
       for (int32_t cid : n.children) {
+        if (!validNode(expr, cid)) continue;
         drawNode(cv, expr, cid, cx, baselineY, fg, dim);
         cx += expr.nodes[cid].width;
       }
@@ -1140,41 +1181,50 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
     case MN_FRAC: {
       int32_t numId = n.children.size() > 0 ? n.children[0] : -1;
       int32_t denId = n.children.size() > 1 ? n.children[1] : -1;
-      const MathNode& num = expr.nodes[numId];
-      const MathNode& den = expr.nodes[denId];
-      int barW = std::max(num.width, den.width) + 4;
+      int numW = validNode(expr, numId) ? expr.nodes[numId].width : 0;
+      int numDesc = validNode(expr, numId) ? expr.nodes[numId].descent : 0;
+      int denW = validNode(expr, denId) ? expr.nodes[denId].width : 0;
+      int denAsc = validNode(expr, denId) ? expr.nodes[denId].ascent : 0;
+      int barW = std::max(numW, denW) + 4;
       int gap = n.display ? 3 : 2;
       int32_t barY = baselineY - axis;
       int32_t barX = x + 1;
-      // Crisp 1px fraction bar
       cv.drawFastHLine(barX, barY, barW, fg);
-      // Numerator centered above bar
-      int32_t nx = barX + (barW - num.width) / 2;
-      int32_t nBase = barY - gap - num.descent;
-      drawNode(cv, expr, numId, nx, nBase, fg, dim);
-      // Denominator centered below bar
-      int32_t dx = barX + (barW - den.width) / 2;
-      int32_t dBase = barY + gap + den.ascent;
-      drawNode(cv, expr, denId, dx, dBase, fg, dim);
+      if (validNode(expr, numId)) {
+        int32_t nx = barX + (barW - numW) / 2;
+        int32_t nBase = barY - gap - numDesc;
+        drawNode(cv, expr, numId, nx, nBase, fg, dim);
+      }
+      if (validNode(expr, denId)) {
+        int32_t dx = barX + (barW - denW) / 2;
+        int32_t dBase = barY + gap + denAsc;
+        drawNode(cv, expr, denId, dx, dBase, fg, dim);
+      }
       break;
     }
 
     case MN_BINOM: {
       int32_t topId = n.children.size() > 0 ? n.children[0] : -1;
       int32_t botId = n.children.size() > 1 ? n.children[1] : -1;
-      const MathNode& top = expr.nodes[topId];
-      const MathNode& bot = expr.nodes[botId];
-      int innerW = std::max(top.width, bot.width) + 2;
-      int h = top.ascent + top.descent + bot.ascent + bot.descent + 3;
+      int topW = validNode(expr, topId) ? expr.nodes[topId].width : 0;
+      int topAsc = validNode(expr, topId) ? expr.nodes[topId].ascent : 0;
+      int topDesc = validNode(expr, topId) ? expr.nodes[topId].descent : 0;
+      int botW = validNode(expr, botId) ? expr.nodes[botId].width : 0;
+      int botAsc = validNode(expr, botId) ? expr.nodes[botId].ascent : 0;
+      int botDesc = validNode(expr, botId) ? expr.nodes[botId].descent : 0;
+      int innerW = std::max(topW, botW) + 2;
+      int h = topAsc + topDesc + botAsc + botDesc + 3;
       int delW = std::max(4, std::min(7, 3 + h / 10));
       int32_t topY = baselineY - n.ascent;
       int32_t botY = baselineY + n.descent;
       drawScaledDelim(cv, '(', x, topY, botY, delW, fg);
       int32_t innerX = x + delW + 1;
-      drawNode(cv, expr, topId, innerX + (innerW - top.width) / 2,
-               topY + top.ascent + 1, fg, dim);
-      drawNode(cv, expr, botId, innerX + (innerW - bot.width) / 2,
-               botY - bot.descent - 1, fg, dim);
+      if (validNode(expr, topId)) {
+        drawNode(cv, expr, topId, innerX + (innerW - topW) / 2, topY + topAsc + 1, fg, dim);
+      }
+      if (validNode(expr, botId)) {
+        drawNode(cv, expr, botId, innerX + (innerW - botW) / 2, botY - botDesc - 1, fg, dim);
+      }
       drawScaledDelim(cv, ')', innerX + innerW + 1, topY, botY, delW, fg);
       break;
     }
@@ -1182,15 +1232,17 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
     case MN_SQRT: {
       int32_t radId = n.children.size() > 0 ? n.children[0] : -1;
       int32_t idxId = n.children.size() > 1 ? n.children[1] : -1;
-      const MathNode& rad = expr.nodes[radId];
+      int radW = validNode(expr, radId) ? expr.nodes[radId].width : 0;
+      int radAsc = validNode(expr, radId) ? expr.nodes[radId].ascent : 0;
+      int radDesc = validNode(expr, radId) ? expr.nodes[radId].descent : 0;
       int topPad = 3;
-      int32_t radTopY = baselineY - rad.ascent - topPad;
-      int32_t radBotY = baselineY + rad.descent + 1;
+      int32_t radTopY = baselineY - radAsc - topPad;
+      int32_t radBotY = baselineY + radDesc + 1;
       int totalH = radBotY - radTopY;
       int hookW = 4;
       int stemW = std::max(4, std::min(8, 3 + totalH / 9));
       int leadX = 0;
-      if (idxId >= 0) {
+      if (validNode(expr, idxId)) {
         const MathNode& idx = expr.nodes[idxId];
         int needed = idx.width - hookW + 1;
         if (needed > 0) leadX = needed;
@@ -1198,16 +1250,14 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
 
       int32_t rx = x + leadX;
       int32_t hookY = radTopY + (totalH * 5) / 8;
-      // Radical hook -> bottom vertex -> diagonal stem -> horizontal vinculum -> end tick
       cv.drawLine(rx, hookY, rx + 2, hookY - 1, fg);
       cv.drawLine(rx + 2, hookY - 1, rx + hookW, radBotY, fg);
       cv.drawLine(rx + hookW, radBotY, rx + hookW + stemW, radTopY, fg);
-      int32_t barLen = rad.width + 3;
+      int32_t barLen = radW + 3;
       cv.drawFastHLine(rx + hookW + stemW, radTopY, barLen, fg);
       cv.drawFastVLine(rx + hookW + stemW + barLen - 1, radTopY, 3, fg);
 
-      // Optional n-th root index
-      if (idxId >= 0) {
+      if (validNode(expr, idxId)) {
         const MathNode& idx = expr.nodes[idxId];
         int32_t idxX = rx + hookW - idx.width;
         if (idxX < x) idxX = x;
@@ -1215,22 +1265,27 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
         drawNode(cv, expr, idxId, idxX, idxBase, fg, dim);
       }
 
-      // Radicand content
-      drawNode(cv, expr, radId, rx + hookW + stemW + 1, baselineY, fg, dim);
+      if (validNode(expr, radId)) {
+        drawNode(cv, expr, radId, rx + hookW + stemW + 1, baselineY, fg, dim);
+      }
       break;
     }
 
     case MN_SUPSUB: {
-      const MathNode& base = expr.nodes[n.a];
-      drawNode(cv, expr, n.a, x, baselineY, fg, dim);
-      int32_t sx = x + base.width + 1;
+      int baseW = 0, baseAsc = 0, baseDesc = 0;
+      if (validNode(expr, n.a)) {
+        const MathNode& base = expr.nodes[n.a];
+        baseW = base.width; baseAsc = base.ascent; baseDesc = base.descent;
+        drawNode(cv, expr, n.a, x, baselineY, fg, dim);
+      }
+      int32_t sx = x + baseW + 1;
       FontLevel scLvl = stepDown(lvl);
-      if (n.b >= 0) {
-        int shift = std::max(2, base.descent + FontMgr::getAscent(scLvl) / 3);
+      if (validNode(expr, n.b)) {
+        int shift = std::max(2, baseDesc + FontMgr::getAscent(scLvl) / 3);
         drawNode(cv, expr, n.b, sx, baselineY + shift, fg, dim);
       }
-      if (n.c >= 0) {
-        int shift = std::max(4, base.ascent - FontMgr::getAscent(scLvl) * 2 / 3);
+      if (validNode(expr, n.c)) {
+        int shift = std::max(4, baseAsc - FontMgr::getAscent(scLvl) * 2 / 3);
         drawNode(cv, expr, n.c, sx, baselineY - shift, fg, dim);
       }
       break;
@@ -1263,12 +1318,12 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
         } else {
           drawVectorBigOp(cv, kind, symX, baselineY - symAsc, baselineY + symDesc, symW, fg);
         }
-        if (n.c >= 0) {
+        if (validNode(expr, n.c)) {
           const MathNode& sup = expr.nodes[n.c];
           int32_t tx = x + (n.width - sup.width) / 2;
           drawNode(cv, expr, n.c, tx, baselineY - symAsc - 2 - sup.descent, fg, dim);
         }
-        if (n.b >= 0) {
+        if (validNode(expr, n.b)) {
           const MathNode& sub = expr.nodes[n.b];
           int32_t bx = x + (n.width - sub.width) / 2;
           drawNode(cv, expr, n.b, bx, baselineY + symDesc + 2 + sub.ascent, fg, dim);
@@ -1280,10 +1335,10 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
           drawVectorBigOp(cv, kind, x, baselineY - symAsc, baselineY + symDesc, symW, fg);
         }
         int32_t lx = x + symW + 1;
-        if (n.c >= 0) {
+        if (validNode(expr, n.c)) {
           drawNode(cv, expr, n.c, lx, baselineY - symAsc + expr.nodes[n.c].ascent - 1, fg, dim);
         }
-        if (n.b >= 0) {
+        if (validNode(expr, n.b)) {
           drawNode(cv, expr, n.b, lx, baselineY + symDesc - expr.nodes[n.b].descent + 1, fg, dim);
         }
       }
@@ -1292,40 +1347,44 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
 
     case MN_DELIM: {
       int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
-      const MathNode& inner = expr.nodes[innerId];
-      int totalH = inner.ascent + inner.descent;
+      int inW = validNode(expr, innerId) ? expr.nodes[innerId].width : 0;
+      int inAsc = validNode(expr, innerId) ? expr.nodes[innerId].ascent : 0;
+      int inDesc = validNode(expr, innerId) ? expr.nodes[innerId].descent : 0;
+      int totalH = inAsc + inDesc;
       int dw = std::max(4, std::min(7, 3 + totalH / 12));
       int lw = (n.leftDelim == '.') ? 0 : dw;
       int32_t topY = baselineY - n.ascent;
       int32_t botY = baselineY + n.descent;
       if (n.leftDelim != '.') drawScaledDelim(cv, n.leftDelim, x, topY, botY, dw, fg);
-      drawNode(cv, expr, innerId, x + lw + 1, baselineY, fg, dim);
-      if (n.rightDelim != '.') drawScaledDelim(cv, n.rightDelim, x + lw + 1 + inner.width, topY, botY, dw, fg);
+      if (validNode(expr, innerId)) drawNode(cv, expr, innerId, x + lw + 1, baselineY, fg, dim);
+      if (n.rightDelim != '.') drawScaledDelim(cv, n.rightDelim, x + lw + 1 + inW, topY, botY, dw, fg);
       break;
     }
 
     case MN_ACCENT: {
       int32_t innerId = n.children.size() > 0 ? n.children[0] : -1;
-      const MathNode& inner = expr.nodes[innerId];
+      int inW = validNode(expr, innerId) ? expr.nodes[innerId].width : 0;
+      int inAsc = validNode(expr, innerId) ? expr.nodes[innerId].ascent : 0;
+      int inDesc = validNode(expr, innerId) ? expr.nodes[innerId].descent : 0;
       AccentKind ak = (AccentKind)n.subKind;
       int32_t ix = x + (ak == ACC_OVERLINE || ak == ACC_UNDERLINE ? 1 : 0);
-      drawNode(cv, expr, innerId, ix, baselineY, fg, dim);
-      int32_t topY = baselineY - inner.ascent - 2;
-      int32_t cx = ix + inner.width / 2;
+      if (validNode(expr, innerId)) drawNode(cv, expr, innerId, ix, baselineY, fg, dim);
+      int32_t topY = baselineY - inAsc - 2;
+      int32_t cx = ix + inW / 2;
       switch (ak) {
         case ACC_OVERLINE:
-          cv.drawFastHLine(x, topY, inner.width + 2, fg);
+          cv.drawFastHLine(x, topY, inW + 2, fg);
           break;
         case ACC_UNDERLINE:
-          cv.drawFastHLine(x, baselineY + inner.descent + 1, inner.width + 2, fg);
+          cv.drawFastHLine(x, baselineY + inDesc + 1, inW + 2, fg);
           break;
         case ACC_BAR:
-          cv.drawFastHLine(ix, topY, std::max<int32_t>(3, inner.width), fg);
+          cv.drawFastHLine(ix, topY, std::max<int32_t>(3, inW), fg);
           break;
         case ACC_VEC:
         case ACC_OVERARROW: {
-          int32_t len = std::max<int32_t>(ak == ACC_OVERARROW ? 8 : 5, inner.width + (ak == ACC_OVERARROW ? 2 : 0));
-          int32_t vx = ix + (inner.width - len) / 2;
+          int32_t len = std::max<int32_t>(ak == ACC_OVERARROW ? 8 : 5, inW + (ak == ACC_OVERARROW ? 2 : 0));
+          int32_t vx = ix + (inW - len) / 2;
           cv.drawFastHLine(vx, topY, len, fg);
           cv.drawPixel(vx + len - 2, topY - 1, fg);
           cv.drawPixel(vx + len - 2, topY + 1, fg);
@@ -1340,13 +1399,13 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
           cv.drawLine(cx, topY - 2, cx + 3, topY + 1, fg);
           break;
         case ACC_WIDEHAT: {
-          int32_t half = std::max<int32_t>(4, inner.width / 2);
+          int32_t half = std::max<int32_t>(4, inW / 2);
           cv.drawLine(cx - half, topY + 1, cx, topY - 2, fg);
           cv.drawLine(cx, topY - 2, cx + half, topY + 1, fg);
           break;
         }
         case ACC_TILDE: {
-          int32_t half = std::max<int32_t>(4, inner.width / 2);
+          int32_t half = std::max<int32_t>(4, inW / 2);
           cv.drawLine(cx - half, topY + 1, cx - half / 2, topY - 1, fg);
           cv.drawLine(cx - half / 2, topY - 1, cx + half / 2, topY + 1, fg);
           cv.drawLine(cx + half / 2, topY + 1, cx + half, topY - 1, fg);
@@ -1368,21 +1427,25 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
       int32_t topY = baselineY - n.ascent;
       int32_t boxH = n.ascent + n.descent;
       cv.drawRoundRect(x, topY, n.width, boxH, 3, fg);
-      drawNode(cv, expr, innerId, x + 4, baselineY, fg, dim);
+      if (validNode(expr, innerId)) drawNode(cv, expr, innerId, x + 4, baselineY, fg, dim);
       break;
     }
 
     case MN_OVERUNDER: {
-      const MathNode& base = expr.nodes[n.a];
-      int32_t bx = x + (n.width - base.width) / 2;
-      drawNode(cv, expr, n.a, bx, baselineY, fg, dim);
-      if (n.c >= 0) {
-        const MathNode& top = expr.nodes[n.c];
-        drawNode(cv, expr, n.c, x + (n.width - top.width) / 2, baselineY - base.ascent - 2 - top.descent, fg, dim);
+      int baseW = 0, baseAsc = 0, baseDesc = 0;
+      if (validNode(expr, n.a)) {
+        const MathNode& base = expr.nodes[n.a];
+        baseW = base.width; baseAsc = base.ascent; baseDesc = base.descent;
+        int32_t bx = x + (n.width - baseW) / 2;
+        drawNode(cv, expr, n.a, bx, baselineY, fg, dim);
       }
-      if (n.b >= 0) {
+      if (validNode(expr, n.c)) {
+        const MathNode& top = expr.nodes[n.c];
+        drawNode(cv, expr, n.c, x + (n.width - top.width) / 2, baselineY - baseAsc - 2 - top.descent, fg, dim);
+      }
+      if (validNode(expr, n.b)) {
         const MathNode& bot = expr.nodes[n.b];
-        drawNode(cv, expr, n.b, x + (n.width - bot.width) / 2, baselineY + base.descent + 2 + bot.ascent, fg, dim);
+        drawNode(cv, expr, n.b, x + (n.width - bot.width) / 2, baselineY + baseDesc + 2 + bot.ascent, fg, dim);
       }
       break;
     }
@@ -1446,7 +1509,10 @@ static void drawNode(M5Canvas& cv, const MathExpr& expr, int32_t id,
         int32_t rowBase = ry + n.rowAscents[r];
         int32_t cx = x + lw + 1;
         for (uint16_t c = 0; c < n.cols; c++) {
-          int32_t cid = n.children[r * n.cols + c];
+          size_t idx = (size_t)r * n.cols + c;
+          if (idx >= n.children.size()) continue;
+          int32_t cid = n.children[idx];
+          if (!validNode(expr, cid)) continue;
           const MathNode& cell = expr.nodes[cid];
           int32_t cellX = (mk == MAT_CASES) ? cx : (cx + (n.colWidths[c] - cell.width) / 2);
           drawNode(cv, expr, cid, cellX, rowBase, fg, dim);

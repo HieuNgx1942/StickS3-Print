@@ -222,7 +222,8 @@ static String expandLatexExpr(String s, int depth = 0) {
 
   // \frac{A}{B} -> ((A)/(B))
   int pos = 0;
-  while ((pos = s.indexOf("\\frac", pos)) >= 0) {
+  int guardFrac = 0;
+  while (guardFrac++ < 16 && (pos = s.indexOf("\\frac", pos)) >= 0) {
     int p = pos + 5;
     while (p < (int)s.length() && isspace((unsigned char)s[p])) p++;
     if (p < (int)s.length() && s[p] == '{') {
@@ -248,7 +249,8 @@ static String expandLatexExpr(String s, int depth = 0) {
 
   // \sqrt[n]{A} -> ((A)^(1/(n))) and \sqrt{A} -> sqrt(A)
   pos = 0;
-  while ((pos = s.indexOf("\\sqrt", pos)) >= 0) {
+  int guardSqrt = 0;
+  while (guardSqrt++ < 16 && (pos = s.indexOf("\\sqrt", pos)) >= 0) {
     int p = pos + 5;
     while (p < (int)s.length() && isspace((unsigned char)s[p])) p++;
     String idxExpr;
@@ -278,7 +280,8 @@ static String expandLatexExpr(String s, int depth = 0) {
 
   // \log_{b}(A) or log_2(x) -> (ln(A)/ln(b))
   pos = 0;
-  while ((pos = s.indexOf("log_", pos)) >= 0) {
+  int guardLog = 0;
+  while (guardLog++ < 16 && (pos = s.indexOf("log_", pos)) >= 0) {
     int p = pos + 4;
     String base;
     if (p < (int)s.length() && s[p] == '{') {
@@ -306,7 +309,8 @@ static String expandLatexExpr(String s, int depth = 0) {
 
   // e^{A} -> exp(A)
   pos = 0;
-  while ((pos = s.indexOf("e^{", pos)) >= 0) {
+  int guardExp = 0;
+  while (guardExp++ < 16 && (pos = s.indexOf("e^{", pos)) >= 0) {
     bool prevIsAlpha = (pos > 0 && isalpha((unsigned char)s[pos - 1]));
     if (!prevIsAlpha) {
       int endA = findMatchingDelim(s, pos + 2, '{', '}');
@@ -326,6 +330,7 @@ static String expandLatexExpr(String s, int depth = 0) {
 
 static String cleanMathExpr(String s) {
   s.trim();
+  if (s.length() > 256) s = s.substring(0, 256);
   s.replace("$", "");
   s.replace("−", "-");
   s.replace("×", "*");
@@ -353,7 +358,8 @@ static String cleanMathExpr(String s) {
   s = expandLatexExpr(s, 0);
 
   // Convert paired |A| -> abs(A)
-  while (true) {
+  int guardAbs = 0;
+  while (guardAbs++ < 16) {
     int p1 = s.indexOf('|');
     if (p1 < 0) break;
     int p2 = s.indexOf('|', p1 + 1);
@@ -902,7 +908,7 @@ static void drawPlot(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, co
       float cy = evK.eval(cx, cok);
       if (cok && pok && fabsf(cy - py) < ySpan * 0.8f) {
         // Root crossing
-        if ((py < 0.0f && cy > 0.0f) || (py > 0.0f && cy < 0.0f)) {
+        if (((py < 0.0f && cy > 0.0f) || (py > 0.0f && cy < 0.0f)) && fabsf(cy - py) > 1e-6f) {
           float rx = px + (cx - px) * (-py / (cy - py));
           if (fabsf(rx) > xSpan * 0.03f) autoPts.push_back({rx, 0.0f, ""});
         }
@@ -1036,7 +1042,7 @@ static void drawChart(M5Canvas& cv, const DiagramBox& b, int32_t x, int32_t y, c
   int32_t botY = y + b.height - 16;
   int32_t px0 = x + 12, px1 = x + b.width - 12;
   int32_t pw = px1 - px0, ph = botY - topY;
-  size_t n = b.items.size();
+  size_t n = std::min<size_t>(b.items.size(), 12);
   if (n == 0 || ph < 20) return;
 
   float maxV = 0.001f;

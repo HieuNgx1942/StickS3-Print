@@ -660,6 +660,15 @@ public class BleManager {
         return Arrays.copyOf(all, end);
     }
 
+    public boolean isSending() {
+        synchronized (txQueue) {
+            return sendingText || txBusy;
+        }
+    }
+
+    private String lastTextSig = "";
+    private long lastTextSentAt = 0L;
+
     public void sendText(String title, String markdown, boolean saveToFlash) {
         if (!isConnected()) {
             listener.onTextSent(false, "Chưa kết nối StickS3!");
@@ -669,6 +678,15 @@ public class BleManager {
         if (cleanBody.trim().isEmpty()) {
             listener.onTextSent(false, "Nội dung rỗng!");
             return;
+        }
+        String sig = (saveToFlash ? "1:" : "0:") + cleanBody.hashCode() + ":" + cleanBody.length();
+        long nowMs = System.currentTimeMillis();
+        synchronized (txQueue) {
+            if (sendingText && sig.equals(lastTextSig) && (nowMs - lastTextSentAt) < 2500L) {
+                return;
+            }
+            lastTextSig = sig;
+            lastTextSentAt = nowMs;
         }
 
         // Keep header packet (8 + titleLen) strictly <= mtuPayload!

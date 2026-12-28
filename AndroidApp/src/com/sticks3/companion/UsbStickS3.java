@@ -207,8 +207,22 @@ public class UsbStickS3 {
             UsbDevice dev = findStickS3();
             if (dev != null) {
                 if (!usbMgr.hasPermission(dev)) {
-                    postProgress(cb, "Android thu hồi quyền USB sau khi reset — hãy cấp quyền lại!");
-                    throw new Exception("Thiết bị vừa reset lại (re-enumerate) và cần cấp quyền USB lại — hãy bấm lại nút (hoặc giữ Power trên S3 đến khi đèn xanh nháy rồi bấm lại).");
+                    postProgress(cb, "Xin cấp lại quyền USB sau reset...");
+                    java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                    final boolean[] granted = new boolean[]{false};
+                    pendingPermCb = null;
+                    pendingPermAction = () -> { granted[0] = true; latch.countDown(); };
+                    Intent piIntent = new Intent(ACTION_USB_PERM);
+                    piIntent.setPackage(ctx.getPackageName());
+                    int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                    if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+                    PendingIntent pi = PendingIntent.getBroadcast(ctx, 1, piIntent, flags);
+                    usbMgr.requestPermission(dev, pi);
+                    latch.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                    pendingPermAction = null;
+                    if (!usbMgr.hasPermission(dev)) {
+                        throw new Exception("Thiết bị vừa reset lại và cần cấp quyền USB — hãy bấm lại nút (hoặc giữ Power S3 đến khi đèn xanh nháy rồi bấm lại).");
+                    }
                 }
                 try {
                     return openSession(dev);
@@ -335,7 +349,7 @@ public class UsbStickS3 {
 
                 postProgress(c, "Đang khởi động lại StickS3...");
                 rom.hardReset();
-                postDone(c, true, "CỨU BOOTLOOP THÀNH CÔNG!\nĐã xoá NVS & file lỗi (giữ nguyên Firmware). StickS3 đang tự tạo lại tài liệu mẫu và khởi động sáng màn hình!", "");
+                postDone(c, true, "CỨU BOOTLOOP THÀNH CÔNG!\nĐã xoá NVS & file lỗi (giữ nguyên Firmware). StickS3 đang khởi động sạch về màn hình chờ!", "");
             } finally {
                 if (rom != s) rom.close();
             }
@@ -410,12 +424,14 @@ public class UsbStickS3 {
                     return;
                 }
 
-                // FLASH_END (reboot flag = 1) + hard reset
-                byte[] endPayload = new byte[4];
-                putLE32(endPayload, 0, 1);
-                romCommand(rom, 0x04, endPayload, 1500);
+                // FLASH_END (reboot flag = 1) + hard reset (ignore if ROM resets immediately)
+                try {
+                    byte[] endPayload = new byte[4];
+                    putLE32(endPayload, 0, 1);
+                    romCommand(rom, 0x04, endPayload, 1500);
+                } catch (Exception ignored) {}
                 postProgress(c, "Đang khởi động lại StickS3...");
-                rom.hardReset();
+                try { rom.hardReset(); } catch (Exception ignored) {}
                 postDone(c, true, "Đã nạp xong Firmware. StickS3 đang khởi động lại.", "");
             } finally {
                 if (rom != s) rom.close();
@@ -689,7 +705,7 @@ public class UsbStickS3 {
     }
 
     private boolean romFlashImage(UsbSession s, String label, byte[] bin, int offset, Callback cb) throws Exception {
-        final int blockSize = 4096;
+        final int blockSize = 1024; // Official ESP32-S3 raw ROM write block size (prevents overflow)
         int numBlocks = (bin.length + blockSize - 1) / blockSize;
         int eraseSize = numBlocks * blockSize;
 
@@ -700,8 +716,8 @@ public class UsbStickS3 {
         putLE32(p20, 8, blockSize);
         putLE32(p20, 12, offset);
         putLE32(p20, 16, 0);
-        if (romCommand(s, 0x02, p20, 18000) == null) {
-            if (romCommand(s, 0x02, Arrays.copyOf(p20, 16), 18000) == null) return false;
+        if (romCommand(s, 0x02, p20, 45000) == null) {
+            if (romCommand(s, 0x02, Arrays.copyOf(p20, 16), 45000) == null) return false;
         }
 
         byte[] block = new byte[blockSize];
@@ -721,12 +737,12 @@ public class UsbStickS3 {
             int csum = espChecksum(block, 0, blockSize);
 
             boolean ok = false;
-            for (int r = 0; r < 3; r++) {
-                if (romCommandWithChecksum(s, 0x03, dataPkt, csum, 4000) != null) {
+            for (int r = 0; r < 4; r++) {
+                if (romCommandWithChecksum(s, 0x03, dataPkt, csum, 5000) != null) {
                     ok = true;
                     break;
                 }
-                Thread.sleep(40);
+                Thread.sleep(60);
             }
             if (!ok) return false;
 

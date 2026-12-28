@@ -236,6 +236,20 @@ public class RemoteDebugBridge {
     }
 
     public static void downloadAndFlashFirmware(Context ctx, String rawBaseUrl, UsbStickS3 usb, UsbStickS3.Callback cb) {
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final UsbStickS3.Callback safeCb = new UsbStickS3.Callback() {
+            @Override
+            public void onProgress(String msg) {
+                log(msg);
+                if (cb != null) mainHandler.post(() -> cb.onProgress(msg));
+            }
+            @Override
+            public void onDone(boolean ok, String summary, String logText) {
+                log((ok ? "OK: " : "FAIL: ") + (summary != null ? summary.replace('\n', ' ') : ""));
+                if (cb != null) mainHandler.post(() -> cb.onDone(ok, summary, logText));
+            }
+        };
+
         String clean = (rawBaseUrl == null) ? "" : rawBaseUrl.trim();
         String lower = clean.toLowerCase(Locale.ROOT);
         if (!clean.isEmpty() && !lower.startsWith("http://") && !lower.startsWith("https://")) {
@@ -253,25 +267,52 @@ public class RemoteDebugBridge {
                 for (int i = 0; i < 4; i++) {
                     String fn = names[i];
                     File f = new File(cacheDir, fn);
+                    byte[] data = null;
                     if (!base.isEmpty()) {
-                        cb.onProgress("Đang tải " + fn + " từ server...");
-                        byte[] data = httpGetBytes(base + "/fw/" + fn + "?t=" + System.currentTimeMillis());
-                        try (FileOutputStream fos = new FileOutputStream(f)) {
-                            fos.write(data);
+                        safeCb.onProgress("Đang tải " + fn + " (" + (i + 1) + "/4)...");
+                        try {
+                            data = httpGetBytes(base + "/fw/" + fn + "?t=" + System.currentTimeMillis());
+                            if (isValidFwBin(i, data)) {
+                                try (FileOutputStream fos = new FileOutputStream(f)) {
+                                    fos.write(data);
+                                }
+                            } else {
+                                data = null;
+                            }
+                        } catch (Exception dlErr) {
+                            if (f.exists() && f.length() > 0) {
+                                byte[] cached = readFile(f);
+                                if (isValidFwBin(i, cached)) {
+                                    safeCb.onProgress("Dùng bản cache cục bộ: " + fn);
+                                    data = cached;
+                                }
+                            }
+                            if (data == null) throw dlErr;
                         }
-                        bins[i] = data;
                     } else if (f.exists() && f.length() > 0) {
-                        bins[i] = readFile(f);
-                    } else {
-                        cb.onDone(false, "Chưa có URL server để tải " + fn, "");
+                        byte[] cached = readFile(f);
+                        if (isValidFwBin(i, cached)) data = cached;
+                    }
+                    if (data == null || !isValidFwBin(i, data)) {
+                        safeCb.onDone(false, "Tệp " + fn + " không hợp lệ hoặc chưa tải được.", "");
                         return;
                     }
+                    bins[i] = data;
                 }
-                usb.eraseAndFlashFullFirmware(bins[0], bins[1], bins[2], bins[3], cb);
+                usb.eraseAndFlashFullFirmware(bins[0], bins[1], bins[2], bins[3], safeCb);
             } catch (Exception e) {
-                cb.onDone(false, "Lỗi tải Firmware: " + e.getMessage(), "");
+                safeCb.onDone(false, "Lỗi tải Firmware: " + e.getMessage(), "");
             }
         }, "StickS3-FW-DL").start();
+    }
+
+    private static boolean isValidFwBin(int idx, byte[] data) {
+        if (data == null) return false;
+        if (idx == 0) return data.length >= 4096 && (data[0] & 0xFF) == 0xE9; // bootloader
+        if (idx == 1) return data.length >= 512 && (data[0] & 0xFF) == 0xAA && (data[1] & 0xFF) == 0x50; // partitions
+        if (idx == 2) return data.length == 8192; // boot_app0
+        if (idx == 3) return data.length >= 65536 && (data[0] & 0xFF) == 0xE9; // app firmware
+        return false;
     }
 
     private void sendResult(String id, boolean ok, String summary, String logText) {

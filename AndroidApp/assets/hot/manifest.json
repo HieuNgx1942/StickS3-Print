@@ -1,8 +1,8 @@
 {
-  "hotVersion": 8,
+  "hotVersion": 9,
   "minNativeVersion": 2,
-  "latestNativeVersion": 13,
-  "changelog": "v3.4: Thiết kế lại toàn bộ giao diện App Obsidian Smoked Mica (bottom nav, dock AI 2 tầng, bố cục thoáng), thêm màn hình chờ với Chibi Pet hoạt hình trên StickS3 và tính năng cắt/đặt ảnh nền khoá tỉ lệ 16:9 / 9:16 ngay trên App (gửi qua BLE/USB-C).",
+  "latestNativeVersion": 14,
+  "changelog": "v3.5: Chống bootloop 3 lớp trên StickS3 (kiểm tra biên toán học, layout RAM trước khi lưu Flash, Safe Mode nhảy thẳng về màn hình chờ), sửa lỗi văng App khi bấm Nạp FW (luồng UI an toàn + hộp thoại tiến trình + block 1024B/45s), chống gửi lặp AI (Lưu + Tự gửi), nâng cấp Pet AOD nền đen tự đi lại/nhảy rồi tự tắt và thêm script kiểm tra phát hành tự động.",
   "files": ["gemini_bridge.js", "config.json"],
   "apkUrl": "https://github.com/HieuNgx1942/StickS3-Print/releases/download/latest/StickS3Companion.apk"
 }

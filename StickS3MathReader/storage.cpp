@@ -150,27 +150,31 @@ bool writeDoc(const String& name, const String& content) {
     return false;
   }
 
-  // Atomic write via temp file so sudden power loss cannot corrupt existing doc
+  // Atomic write via temp file at 160 MHz for fast, glitch-free LittleFS commits
+  uint32_t prevMhz = getCpuFrequencyMhz();
+  if (prevMhz < 160) setCpuFrequencyMhz(160);
   if (LittleFS.exists(TMP_PATH)) {
     LittleFS.remove(TMP_PATH);
   }
   File f = LittleFS.open(TMP_PATH, "w");
-  if (!f) return false;
+  if (!f) {
+    if (prevMhz < 160) setCpuFrequencyMhz(prevMhz);
+    return false;
+  }
   size_t written = f.print(content);
   f.flush();
   f.close();
-  if (written != content.length()) {
-    LittleFS.remove(TMP_PATH);
-    return false;
+  bool ok = false;
+  if (written == content.length()) {
+    if (LittleFS.exists(target)) {
+      LittleFS.remove(target);
+    }
+    ok = LittleFS.rename(TMP_PATH, target);
   }
-  if (LittleFS.exists(target)) {
-    LittleFS.remove(target);
-  }
-  if (!LittleFS.rename(TMP_PATH, target)) {
-    LittleFS.remove(TMP_PATH);
-    return false;
-  }
-  return true;
+  if (!ok) LittleFS.remove(TMP_PATH);
+  yield();
+  if (prevMhz < 160) setCpuFrequencyMhz(prevMhz);
+  return ok;
 }
 
 bool deleteDoc(const String& name) {
@@ -185,7 +189,9 @@ bool hasWallpaper() {
 }
 
 bool saveWallpaper(const uint8_t* data, size_t len) {
-  if (!g_fsReady || !data || len == 0 || len > MAX_WP_BYTES) return false;
+  if (!g_fsReady || !data || len < 4 || len > MAX_WP_BYTES) return false;
+  // Require valid JPEG SOI marker (0xFF 0xD8)
+  if (data[0] != 0xFF || data[1] != 0xD8) return false;
   int bat = M5.Power.getBatteryLevel();
   bool charging = (M5.Power.isCharging() == m5::Power_Class::is_charging);
   if (bat >= 0 && bat < 8 && !charging) return false;
@@ -198,22 +204,26 @@ bool saveWallpaper(const uint8_t* data, size_t len) {
   size_t freeBytes = (totalBytes() > usedBytes()) ? (totalBytes() - usedBytes()) : 0;
   if (freeBytes + existingSz < len + MIN_FREE_BYTES) return false;
 
+  uint32_t prevMhz = getCpuFrequencyMhz();
+  if (prevMhz < 160) setCpuFrequencyMhz(160);
   if (LittleFS.exists(WP_TMP)) LittleFS.remove(WP_TMP);
   File f = LittleFS.open(WP_TMP, "w");
-  if (!f) return false;
+  if (!f) {
+    if (prevMhz < 160) setCpuFrequencyMhz(prevMhz);
+    return false;
+  }
   size_t written = f.write(data, len);
   f.flush();
   f.close();
-  if (written != len) {
-    LittleFS.remove(WP_TMP);
-    return false;
+  bool ok = false;
+  if (written == len) {
+    if (LittleFS.exists(WP_PATH)) LittleFS.remove(WP_PATH);
+    ok = LittleFS.rename(WP_TMP, WP_PATH);
   }
-  if (LittleFS.exists(WP_PATH)) LittleFS.remove(WP_PATH);
-  if (!LittleFS.rename(WP_TMP, WP_PATH)) {
-    LittleFS.remove(WP_TMP);
-    return false;
-  }
-  return true;
+  if (!ok) LittleFS.remove(WP_TMP);
+  yield();
+  if (prevMhz < 160) setCpuFrequencyMhz(prevMhz);
+  return ok;
 }
 
 bool loadWallpaper(std::vector<uint8_t>& out) {
